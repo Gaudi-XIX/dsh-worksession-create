@@ -52,25 +52,28 @@ describe('create_session 工具描述的动态选档提示', () => {
         ]
       },
     })
-    expect(spec.description).toContain('由派单方自己判断')
+    expect(spec.description).toContain('默认不传 `preset`，跟随 `launch-options.json` 的 `preset` 配置')
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(spec.description).toContain('standard（标准档）：日常够用')
     expect(spec.description).toContain('cordis（创造模式）：改 DSH 本身')
     expect(spec.description).not.toContain('- bad')
     expect(spec.description).toContain('不要选：bad')
-    expect(spec.description).toContain('不传 `preset`（或传 `auto`）＝不替你选，取宿主当前默认档。')
+    expect(spec.description).toContain('配置为通过宿主校验的具体档名（非 `standard`/`default`）且目标模型/派活人解析为 `agy` provider，插件守门会自动改 `standard`')
+    expect(spec.description).toContain('不传 `preset` ＝ 按 `launch-options.json` 的配置走（配置为 `auto` 时 `options.preset` 为空、守门不介入，取宿主当前默认档，读不到兜底 `standard`；配置为通过校验的非 `standard`/`default` 具体档名且目标 provider 为 `agy` 时守门自动改 `standard`）。')
+    expect(spec.description).not.toContain('由派单方自己判断')
+    expect(spec.description).not.toContain('显式传给 `preset`')
   })
 
   test('宿主 list 抛错 → 保留通用文案，不含任何档名', async () => {
     const spec = load({ async list() { throw new Error('boom') } })
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(spec.description).toContain('由派单方自己判断')
+    expect(spec.description).toContain('默认不传 `preset`，跟随 `launch-options.json` 的 `preset` 配置')
     expect(spec.description).not.toContain('cordis')
   })
 
   test('宿主根本没有 agentPresets → 保留通用文案', async () => {
     const spec = load()
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(spec.description).toContain('由派单方自己判断')
+    expect(spec.description).toContain('默认不传 `preset`，跟随 `launch-options.json` 的 `preset` 配置')
   })
 })

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { fallbackPresetPrompt, formatPresetPrompt, loadPresetPrompt, toPresetEntries } from '../src/preset-prompt'
 
 describe('formatPresetPrompt', () => {
-  test('列出每个可用档的 id、名称、说明，并点明 auto 取宿主默认、由派单方自选', () => {
+  test('列出每个可用档的 id、名称、说明，并写明默认跟随配置与 AGY 守门条件', () => {
     const text = formatPresetPrompt([
       { id: 'standard', name: '标准档', description: '日常够用' },
       { id: 'cordis', name: '创造模式', description: '改 DSH 本身' },
@@ -12,8 +12,17 @@ describe('formatPresetPrompt', () => {
     expect(text).toContain('standard（标准档）：日常够用')
     expect(text).toContain('cordis（创造模式）：改 DSH 本身')
     expect(text).toContain('- minimal')
-    expect(text).toContain('由派单方自己判断')
-    expect(text).toContain('不传 `preset`（或传 `auto`）＝不替你选，取宿主当前默认档。')
+    expect(text).toContain('默认不传 `preset`，跟随 `launch-options.json` 的 `preset` 配置')
+    expect(text).toContain('配置为通过宿主校验的具体档名（非 `standard`/`default`）且目标模型/派活人解析为 `agy` provider，插件守门会自动改 `standard`')
+    expect(text).toContain('配置为 `auto` 时 `options.preset` 为空、守门不介入，取宿主当前默认档，若宿主默认档非 `standard` 且目标会是 `agy` provider，才显式传 `standard`')
+    expect(text).toContain('显式传非空档名会压过配置并成为守门输入')
+    expect(text).toContain('`default` 直接落 `standard`')
+    expect(text).toContain('显式 `auto` 按普通档名查表（通常 `preset-unknown`）')
+    expect(text).toContain('不传 `preset` ＝ 按 `launch-options.json` 的配置走（配置为 `auto` 时 `options.preset` 为空、守门不介入，取宿主当前默认档，读不到兜底 `standard`；配置为通过校验的非 `standard`/`default` 具体档名且目标 provider 为 `agy` 时守门自动改 `standard`）。')
+    expect(text).not.toContain('由派单方自己判断')
+    expect(text).not.toContain('显式传给 `preset`')
+    expect(text).not.toContain('挑最贴合')
+    expect(text).not.toContain('（或传 `auto`）')
   })
 
   test('剔除损坏档并单独点名，不让派单方选到跑不起来的档', () => {
@@ -56,12 +65,14 @@ describe('loadPresetPrompt', () => {
     expect(out.prompt).toContain('cordis')
   })
 
-  test('宿主没有 list → 回退通用文案（不含任何档名判断）', async () => {
+  test('宿主没有 list → 回退通用文案（不含具体候选清单，只保留默认口径与 AGY 安全兜底）', async () => {
     const out = await loadPresetPrompt({})
     expect(out.source).toBe('fallback')
-    expect(out.prompt).toContain('由派单方自己判断')
+    expect(out.prompt).toContain('默认不传 `preset`，跟随 `launch-options.json` 的 `preset` 配置')
+    expect(out.prompt).toContain('配置为通过宿主校验的具体档名（非 `standard`/`default`）且目标模型/派活人解析为 `agy` provider，插件守门会自动改 `standard`')
+    expect(out.prompt).not.toContain('由派单方自己判断')
     expect(out.prompt).not.toContain('cordis')
-    expect(out.prompt).not.toContain('standard')
+    expect(out.prompt).not.toContain('- standard')
   })
 
   test('list 抛错 → 回退并在括号里带原因', async () => {

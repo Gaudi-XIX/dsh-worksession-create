@@ -48,7 +48,7 @@ list_dispatched_sessions(limit?, all?)
 | `prompt` | 是 | 投进新会话的那段话（排队投放，`mode: 'queue'`） |
 | `workspace` | 二选一 | 工作区 id，或它的完整文件夹路径。**仅在「接受可变工作区」开关打开时可用**；关闭时传了整单失败（`workspace-override-disabled`） |
 | `folder` | 二选一 | 一个存在的文件夹的完整路径。**仅在「接受可变工作区」开关打开时可用**；关闭时传了整单失败。打开时必须落在某个已注册工作区内：插件取包含它的工作区（最长路径前缀、大小写不敏感、路径边界正确）并按该工作区的 `workspaceId` 建会话；落在所有工作区之外整单失败（`folder-outside-workspace`），绝不生成未分组会话 |
-| `preset` | 否 | agent 预设，三种写法见下面「agent 预设」：`auto`（缺省）＝先读宿主当前默认档、读不到兜底 `standard`；`default`＝不读宿主默认档、直接按 `standard` 建；其余＝档名（`standard` / `minimal` / `ptc` / `cordis`，宿主认的都行）。建会话时写进 header，开跑后不能换；名字宿主不认、或该档缺 `requires` 里的能力，都整单不建（除非 `launch-options.json` 的 `preset` 非空，那时以配置为准，三义不变） |
+| `preset` | 否 | agent 预设。**默认不传**，跟随 `launch-options.json` 的 `preset` 配置；不得无故手传覆盖（只有用户明确要求改档时才显式传）。默认不传时：配置为通过宿主校验的具体档名（非 `standard`/`default`）且目标模型/派活人解析为 `agy` provider，守门自动改 `standard`；配置为 `auto` 时 `options.preset` 为空、守门不介入，取宿主当前默认档，若宿主默认档非 `standard` 且目标会是 `agy` provider，需显式传 `standard` 或先把配置写成具体档名；配置写了无效或损坏的档名仍整单失败、不建会话。显式传非空档名会压过配置并成为守门输入：`default` 直接落 `standard`；其他档名先按宿主档名校验（不认或损坏整单失败、不建会话，不会被守门兜底），通过校验且非 `standard` 的有效档名在 `agy` 目标上同样被守门改成 `standard`；显式 `auto` 按普通档名查表（通常 `preset-unknown`）；空串等同未传。`auto` 只是配置的内置初值/特殊值，不是工具参数的缺省。建会话时写进 header，开跑后不能换；名字宿主不认、或该档缺 `requires` 里的能力，都整单不建 |
 | `requires` | 否 | 这一单必须有的能力面，数组：能力标签（`files` / `edit` / `write` / `search` / `bash` / `subagent` / `workflow` / `skill` / `web` / `document` / `cordis` / `plugins`）、包名（`@deepseek-ai/dsh-tool-fs` 这类），或该档声明里出现的名字。建会话**之前**拿目标档的声明清单比对，缺任何一项就整单失败、不建会话，报错列出缺什么、该档有什么；只对单次派单生效，不写进 `launch-options.json`。MCP 工具名（`mcp__server__tool` 形态）与 `mcp` 标签不要写进来——MCP 挂在 profile 层、不进任何内置档的声明，写了必然判缺失 |
 | `permission` | 否 | 权限档，见下面「权限档」（除非 `launch-options.json` 的 `permission` 非空） |
 | `model` | 否 | 写成 `provider/model`；不写就跟随宿主全局默认（不调 `selectModel`，也不会把默认钉成付费模型）（除非 `launch-options.json` 的 `model` 非空） |
@@ -74,15 +74,15 @@ list_dispatched_sessions(limit?, all?)
 
 #### agent 预设与能力面（`requires`）
 
-档位不再是从配置里读死再原样下发。插件不替派单方判定选哪一档：`create_session` 的工具描述里会动态列出这个宿主此刻可用的各档（id、名称、说明——取自宿主 `agentPresets.list()`），损坏的档会被剔除，由派单方按卡自行挑一个显式传 `preset`。缺省或 `auto`＝不预设固定档、取当前宿主默认档。
+档位默认从 `launch-options.json` 的 `preset` 配置来：派单方默认不传 `preset`，不得无故手传覆盖（只有用户明确要求改档时才显式传）。`create_session` 的工具描述里仍会动态列出这个宿主此刻可用的各档（id、名称、说明——取自宿主 `agentPresets.list()`），损坏的档会被剔除，仅供了解。默认不传时：配置为通过宿主校验的具体档名（非 `standard`/`default`）且目标模型/派活人解析为 `agy` provider，插件守门会自动改 `standard`；配置为 `auto` 时 `options.preset` 为空、守门不介入，取宿主当前默认档，若宿主默认档非 `standard` 且目标会是 `agy` provider，需显式传 `standard` 或先把配置 `preset` 写成具体档名；配置写了无效或损坏的档名仍整单失败。显式传非空档名会压过配置并成为守门输入：`default` 直接落 `standard`；其他档名先按宿主档名校验（不认或损坏整单失败），通过校验且非 `standard` 的有效档名在 `agy` 目标上同样被改成 `standard`；显式 `auto` 按普通档名查表（通常 `preset-unknown`）；空串等同未传。
 
-`preset` 三种写法（`launch-options.json` 的 `preset` 同义）：
+`preset` 在两种来源里的写法（`launch-options.json` 与 `create_session` 工具参数）：
 
-| 写法 | 建会话时下发什么 |
-| --- | --- |
-| `auto`（缺省） | 先读宿主「新建会话」的当前默认档，读不到才兜底 `standard` |
-| `default` | 不读宿主默认档，直接按 `standard` 建——「你没指定档，插件不替你挑，落座 standard」，回执里注明 |
-| 档名 | 原样下发；宿主不认这个名字就整单失败，报错列出它认得的档 |
+| 写法 | 配置文件 `launch-options.json` 里 | 工具参数显式传 `preset` 时（非空值；空串/纯空白等同未传） |
+| --- | --- | --- |
+| `auto` | 内置初值，也是配置特殊值：`options.preset` 为空，取宿主「新建会话」的当前默认档，读不到才兜底 `standard`；守门不介入 | **不是缺省、不取宿主默认档**：显式传即压过配置，按普通档名校验；宿主没有名为 `auto` 的档就整单 `preset-unknown`。默认应不传 `preset`（不传才跟随配置） |
+| `default` | 不读宿主默认档，直接按 `standard` 建，回执里注明 | 同左；特判直接落 `standard`，不做档名查表 |
+| 档名 | 先按宿主校验（不认或损坏整单失败）；通过校验的名字原样下发；目标 provider 为 `agy` 且该名不是 `standard` 时，守门改成 `standard` | 同左；这是「用户明确要求改档」时显式传的形态；在 `agy` 目标上，通过校验且非 `standard` 的档名同样会被守门改成 `standard` |
 
 `requires` 是**单次参数**，写这一单必须有的能力：能力标签（`files` / `edit` / `write` / `search` / `bash` / `subagent` / `workflow` / `skill` / `web` / `document` / `cordis` / `plugins`）、包名（`@deepseek-ai/dsh-tool-fs` 这类，按前缀命中：要求 `@deepseek-ai/dsh-plugin-manager` 时声明里的 `@deepseek-ai/dsh-plugin-manager/tools` 也算命中），或该档声明里出现的名字。建会话**之前**拿目标档的声明清单比对：
 

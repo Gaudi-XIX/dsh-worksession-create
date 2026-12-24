@@ -381,8 +381,8 @@ function presetFieldOptions(presets: FieldOption[]): FieldOption[] {
   const specials: FieldOption[] = [
     {
       value: PRESET_DEFAULT_MARK,
-      label: 'auto（缺省：不预设固定档）',
-      note: '不预设固定档：由派单方读 create_session 工具描述里宿主提供的各档名称与说明，自行选择（插件不替你判定选哪档）；缺省或 auto＝取宿主当前默认档。',
+      label: 'auto（配置初值：不预设固定档）',
+      note: '配置文件的内置初值：派单默认不传 preset、跟随这里；配置为 auto 时 options.preset 为空、守门不介入，取宿主当前默认档，读不到兜底 standard。除显式 default 直接落 standard 外，显式传其他非空档名都会压过配置并成为守门输入，但先按宿主档名校验（不认或损坏整单失败，不会被守门兜底）：显式 auto 按普通档名查表（通常被拒）；通过校验且非 standard/default 的档名在 agy 目标上同样会被守门改成 standard。配置为 auto 且工具未显式传具体档名时，若目标会是 agy provider 且宿主默认档非 standard，须显式传 standard 或先把这里改成具体档名。',
     },
     {
       value: PRESET_HOST_MARK,

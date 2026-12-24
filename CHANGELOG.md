@@ -17,6 +17,13 @@
 
 > 产品对齐（PRODUCT.md 第 2、4 条）：本段不绑新版本号，补两条文档与测试口径——回执去重键第二分量的混合单位说明，以及测试临时根 `.tmp` 零残留的机械断言。
 
+**派单默认不再手传 `preset`：默认跟随 `launch-options.json` 的配置**
+
+- **成因**：`create_session` 工具描述与 `docs/ops-dispatch.md:80` 都引导派单方按卡型显式传 `preset`（压过 `launch-options.json`），用户设的 `ops-ptc` 被派单方手传的 `standard` 覆盖（2026-12-25 用户裁定：按设置里的来）。
+- **改动**：`src/preset-prompt.ts` 的 `formatPresetPrompt` / `fallbackPresetPrompt` 改为「默认不传 `preset`，跟随 `launch-options.json` 的 `preset` 配置；不得无故手传覆盖（只有用户明确要求改档时才显式传）」，动态档清单改为仅供了解；写明默认不传时的 AGY 规则（配置为通过宿主校验的具体档名（非 `standard`/`default`）且目标为 `agy` provider 时守门自动改 `standard`；配置为 `auto` 时 `options.preset` 为空、守门不介入，取宿主默认档，宿主默认档非 `standard` 且目标会是 `agy` provider 时须显式传 `standard` 或先把配置写成具体档名；配置了无效或损坏档名整单失败），以及显式传值的真实行为（显式非空档名压过配置并成为守门输入：`default` 直接落 `standard`；其他档名先按宿主档名校验，不认或损坏整单失败，通过校验且非 `standard` 的有效档名在 `agy` 目标上同样被改成 `standard`；显式 `auto` 按普通档名查表、通常 `preset-unknown`；空串等同未传）；`src/index.ts` 的 `preset` 参数说明与 `CREATE_DESCRIPTION_BASE` 同步；`README.md` 的 `preset` 参数行、agent 预设段与写法表同步；`src/panel.ts` 设置表单 `auto` 选项的 label/note 同步；`docs/ops-dispatch.md:80` 的派发参数段改为 `preset` 不显式传、跟随配置，并写明 AGY 守门条件、`auto` 下的例外与显式传值走向；`docs/20261218-flow-parameter-entry-plan.md` 文首加一行「已被 2026-12-25 新口径取代」。测试 `test/preset-prompt.test.ts`（含回退用例去掉旧的 `not.toContain('standard')`、改为不含具体候选展示）与 `test/preset-prompt-integration.test.ts` 的断言同步。
+- **边界**：不改 `launch-options.json`（用户当前 `preset: ops-ptc` 保持）；不改 `preset` 解析/守门/回执代码行为；`requires`、`permission`、`model`、`effort`、`team_mode` 语义不动。实配 `model` 为 `magpie-gateway/group/pool`，默认不传时新建会话 provider 不是 `agy`，当前实配不进入 AGY 守门。
+- **实测读数**：`bun test` = **398 pass / 0 fail / 1636 expect() calls / 14 files**；`bun run build` → `index.js` **171,380 字节**（sha256 `00a61bf97235999a5b44f8f22f7f65c7e28d3b6473383d4219bd22002d021109`）；`dist/client.js` 未重建（client 未改）。
+
 **新增开关「接受可变工作区」（`allowVariableWorkspace`，默认 `false`）；`folder`/`workDir` 落位统一映射到所属已注册工作区，不再生成未分组会话**
 
 - **成因**：`create_session` 此前允许调用方任意显式传 `workspace`/`folder`，且 `folder` 直接按 `cwd` 建会话（未分组，不进任何工作区项目列表）。用户要求把「位置可否由调用方指定」做成设置里的开关：关闭时一律只用设置里的默认落点；打开时允许显式位置，但绝不允许生成未分组会话——`folder` 必须解析到包含它的已注册工作区。
