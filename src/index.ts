@@ -29,6 +29,10 @@ import {
 } from './core'
 import { fallbackPresetPrompt, loadPresetPrompt } from './preset-prompt'
 
+// 卡3：适配层从包根取用身份服务名与接口类型。仅 re-export 现有实现，不改任何业务逻辑。
+export { WORKSESSION_IDENTITY_SERVICE } from './core'
+export type { WorksessionIdentity, ReceiptTarget, DispatchRecord } from './core'
+
 export const name = 'session-create'
 export const inject = ['tools']
 

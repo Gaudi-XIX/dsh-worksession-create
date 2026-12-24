@@ -3727,5 +3727,6 @@ function apply(ctx) {
 export {
   name,
   inject,
-  apply
+  apply,
+  WORKSESSION_IDENTITY_SERVICE
 };
