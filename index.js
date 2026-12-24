@@ -9,7 +9,7 @@ import { dirname as dirname4, join as join4 } from "node:path";
 
 // src/core.ts
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir as mkdir2, readFile as readFile2, rename as rename2, stat as stat2, writeFile as writeFile2 } from "node:fs/promises";
+import { appendFile, mkdir as mkdir2, rename as rename2, stat as stat2, writeFile as writeFile2 } from "node:fs/promises";
 
 // src/file-cache.ts
 import { readFile, stat } from "node:fs/promises";
@@ -144,7 +144,7 @@ function defaultOutboxPath(env, home, ledgerPath) {
   if (ledgerPath !== "")
     return join(dirname(ledgerPath), RECEIPT_OUTBOX_FILE);
   const dshHome = (env.DSH_HOME ?? "").trim() === "" ? join(home, ".dsh") : env.DSH_HOME;
-  return join(dshHome, "bot", "session-create", RECEIPT_OUTBOX_FILE);
+  return join(dshHome, "worksession-create", RECEIPT_OUTBOX_FILE);
 }
 function isReceiptEntry(value) {
   if (typeof value !== "object" || value === null)
@@ -297,7 +297,7 @@ function renderTemplate(config) {
 // 本文件首次生成时各字段初值取自宿主「新建会话」的当前默认参数；生成后以本文件为准，宿主默认变化不回写。
 //
 // model: 空串＝不钉模型，跟随宿主全局默认；要钉就写 "provider/model"。
-// effort: 空串＝跟随派活 Bot；模型未钉时该值不生效。
+// effort: 空串＝跟随派活会话；模型未钉时该值不生效。
 // permission: 权限档，默认 danger-full-access。
 // preset: "auto"＝宿主当前默认预设（缺省）；"default"＝不传，让宿主自己决定；也可以直接写档名
 //         （standard/cordis/…）。档名不存在、或被这一单的 required 判定缺能力，都不建会话。
@@ -390,7 +390,7 @@ function configPath(options) {
   if (override)
     return override;
   const home = options.home ?? homedir();
-  return join2(sessionCreateDir(env, home), LAUNCH_OPTIONS_FILE);
+  return join2(worksessionCreateDir(env, home), LAUNCH_OPTIONS_FILE);
 }
 function loadLaunchConfig(options = {}) {
   const path = configPath(options);
@@ -607,6 +607,7 @@ function declaredNamesOf(doc) {
 }
 
 // src/core.ts
+var WORKSESSION_IDENTITY_SERVICE = "worksession-identity";
 var PROMPT_TIMEOUT_MS = 30000;
 var HISTORY_TIMEOUT_MS = 20000;
 var SESSION_OPTION_TIMEOUT_MS = 1e4;
@@ -1070,6 +1071,7 @@ async function recordFailedDispatch(ledgerPath, record) {
       ...record.presetOverriddenFrom === undefined ? {} : { presetOverriddenFrom: record.presetOverriddenFrom },
       ...record.team_mode === undefined ? {} : { team_mode: record.team_mode },
       ...record.dispatcherSessionId === undefined ? {} : { dispatcherSessionId: record.dispatcherSessionId },
+      ...record.dispatcherRef === undefined ? {} : { dispatcherRef: record.dispatcherRef },
       ...record.returnTo === undefined ? {} : { returnTo: record.returnTo },
       failed: record.failure
     });
@@ -1110,20 +1112,20 @@ function parseModelRef(ref) {
 }
 async function createSessionIn(ctx, args, opts = {}) {
   let targetDispatcherSessionId = opts.dispatcherSessionId;
-  let returnToBot;
+  let returnToRef;
   let returnToSessionId;
   if (args.return_to !== undefined && args.return_to.trim() !== "") {
-    const resolved = await resolveReturnTo(args.return_to, {
-      botStatePath: opts.botStatePath,
-      env: opts.env,
-      home: opts.home
-    });
+    const raw = args.return_to.trim();
+    const identity = identityOfCtx(ctx);
+    const resolved = identity !== undefined ? identity.resolveReturnTarget(raw) : resolveReturnTargetLiteral(raw);
+    if (resolved === undefined) {
+      throw new SessionCreateError("unknown-return-target", `unknown return_to target "${raw}": not a Bot id/name/alias in state.json, and not a "session-…" id.`);
+    }
     targetDispatcherSessionId = resolved.sessionId;
-    returnToBot = resolved.botName ?? args.return_to.trim();
+    returnToRef = resolved.botName ?? raw;
     returnToSessionId = resolved.sessionId;
   }
-  const dispatcherBot = targetDispatcherSessionId === undefined ? undefined : await resolveBotOfSession(targetDispatcherSessionId, { botStatePath: opts.botStatePath, env: opts.env, home: opts.home });
-  const dispatcherBotId = dispatcherBot?.botId;
+  const dispatcherRef = targetDispatcherSessionId === undefined ? undefined : identityOfCtx(ctx)?.resolveDispatchingBot(targetDispatcherSessionId)?.botId;
   const missing = preflight(ctx);
   if (missing.length > 0) {
     throw new SessionCreateError("host-missing", `this harness is missing ${missing.join(", ")}; no Session was made.`);
@@ -1193,8 +1195,8 @@ async function createSessionIn(ctx, args, opts = {}) {
   } catch {
     renamed = false;
   }
-  const dispatcherRef = explicit !== undefined && options.effort === undefined ? await dispatcherModelRef(controller, targetDispatcherSessionId) : undefined;
-  const resolvedEffort = options.effort ?? dispatcherRef?.reasoningEffort;
+  const dispatcherModel = explicit !== undefined && options.effort === undefined ? await dispatcherModelRef(controller, targetDispatcherSessionId) : undefined;
+  const resolvedEffort = options.effort ?? dispatcherModel?.reasoningEffort;
   let model;
   let modelNote;
   if (explicit !== undefined) {
@@ -1237,8 +1239,8 @@ async function createSessionIn(ctx, args, opts = {}) {
         ...options.permission === undefined ? {} : { permission: options.permission },
         ...options.presetOverriddenFrom === undefined ? {} : { presetOverriddenFrom: options.presetOverriddenFrom },
         ...targetDispatcherSessionId === undefined ? {} : { dispatcherSessionId: targetDispatcherSessionId },
-        ...dispatcherBotId === undefined ? {} : { dispatcherBotId },
-        ...returnToBot === undefined ? {} : { returnTo: returnToBot }
+        ...dispatcherRef === undefined ? {} : { dispatcherRef },
+        ...returnToRef === undefined ? {} : { returnTo: returnToRef }
       });
       const note = ledgerNote === undefined ? ` It was recorded in the dispatch ledger (${ledgerPath}) so it can be found later.` : ` The dispatch ledger could not record it either (${ledgerNote}); keep this id by hand.`;
       const code = error instanceof SessionCreateError ? error.code : "options-failed";
@@ -1263,8 +1265,8 @@ async function createSessionIn(ctx, args, opts = {}) {
         ...options.presetOverriddenFrom === undefined ? {} : { presetOverriddenFrom: options.presetOverriddenFrom },
         team_mode: true,
         ...targetDispatcherSessionId === undefined ? {} : { dispatcherSessionId: targetDispatcherSessionId },
-        ...dispatcherBotId === undefined ? {} : { dispatcherBotId },
-        ...returnToBot === undefined ? {} : { returnTo: returnToBot }
+        ...dispatcherRef === undefined ? {} : { dispatcherRef },
+        ...returnToRef === undefined ? {} : { returnTo: returnToRef }
       });
       const note = ledgerNote === undefined ? ` It was recorded in the dispatch ledger (${ledgerPath}) so it can be found later.` : ` The dispatch ledger could not record it either (${ledgerNote}); keep this id by hand.`;
       const code = error instanceof SessionCreateError ? error.code : "options-failed";
@@ -1309,8 +1311,8 @@ async function createSessionIn(ctx, args, opts = {}) {
       ...applied.effort === undefined ? {} : { effort: applied.effort },
       ...applied.team_mode === undefined ? {} : { team_mode: applied.team_mode },
       ...targetDispatcherSessionId === undefined ? {} : { dispatcherSessionId: targetDispatcherSessionId },
-      ...dispatcherBotId === undefined ? {} : { dispatcherBotId },
-      ...returnToBot === undefined ? {} : { returnTo: returnToBot }
+      ...dispatcherRef === undefined ? {} : { dispatcherRef },
+      ...returnToRef === undefined ? {} : { returnTo: returnToRef }
     });
   } catch (error) {
     ledgerError = error instanceof Error ? error.message : String(error);
@@ -1326,160 +1328,45 @@ async function createSessionIn(ctx, args, opts = {}) {
     ...permissionNote === undefined ? {} : { permissionNote },
     ...modelNote === undefined ? {} : { modelNote },
     ...ledgerError === undefined ? {} : { ledgerError },
-    ...returnToBot === undefined ? {} : { returnTo: returnToBot },
+    ...returnToRef === undefined ? {} : { returnTo: returnToRef },
     ...returnToSessionId === undefined ? {} : { returnToSessionId }
   };
 }
-function defaultBotStatePath(env = process.env, home = homedir2()) {
-  const explicit = (env.DSH_BOT_STATE_PATH ?? "").trim();
-  if (explicit !== "")
-    return explicit;
-  const root = (env.DSH_HOME ?? "").trim() || join3(home, ".dsh");
-  return join3(root, "bot", "state.json");
-}
-async function resolveReturnTo(target, opts = {}) {
-  const trimmed = (target ?? "").trim();
+function resolveReturnTargetLiteral(ref) {
+  const trimmed = (ref ?? "").trim();
   if (trimmed === "") {
     throw new SessionCreateError("invalid-return-to", "return_to must not be empty.");
   }
-  const statePath = opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home);
-  try {
-    const raw = await readFile2(statePath, "utf8");
-    const parsed = JSON.parse(raw);
-    const bots = parsed?.bots ?? {};
-    const lower = trimmed.toLowerCase();
-    for (const [id, bot] of Object.entries(bots)) {
-      const name = bot?.name ?? "";
-      const role = bot?.role ?? "";
-      const aliases = Array.isArray(bot?.aliases) ? bot.aliases : [];
-      const matches = id.toLowerCase() === lower || name.toLowerCase() === lower || role.toLowerCase() === lower || (bot?.sessionId ?? "").toLowerCase() === lower || aliases.some((a) => typeof a === "string" && a.toLowerCase() === lower);
-      if (matches) {
-        const targetSession = bot?.sessionId || bot?.id || id;
-        return { sessionId: targetSession, botName: name || id, botId: id };
-      }
-    }
-  } catch {}
-  if (trimmed.startsWith("session-")) {
+  if (trimmed.startsWith("session-"))
     return { sessionId: trimmed };
-  }
-  throw new SessionCreateError("unknown-return-target", `unknown return_to Bot or Session "${trimmed}"; could not resolve to a Bot in state.json or a valid session id.`);
+  throw new SessionCreateError("unknown-return-target", `unknown return_to target "${trimmed}": this build resolves only explicit session ids ("session-…"). Install a worksession-identity adapter to resolve Bot names or aliases.`);
 }
-var BOT_STATE_SLOT = "bot-state";
-async function readBotState(path) {
+function identityOfCtx(ctx) {
   try {
-    return await readThrough(BOT_STATE_SLOT, path, (raw) => {
-      try {
-        const parsed = JSON.parse(raw);
-        const bots = parsed?.bots;
-        if (typeof bots !== "object" || bots === null || Array.isArray(bots))
-          return;
-        return { bots };
-      } catch {
-        return;
-      }
-    });
+    return ctx?.get?.(WORKSESSION_IDENTITY_SERVICE);
   } catch {
     return;
   }
 }
-async function loadBotState(opts) {
-  return readBotState(opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home));
-}
-async function mainBotSessionIds(opts = {}) {
-  const ids = new Set;
-  const state = await loadBotState(opts);
-  if (state === undefined)
-    return ids;
-  for (const bot of Object.values(state.bots)) {
-    const sessionId = currentSessionOf(bot);
-    if (sessionId !== "")
-      ids.add(sessionId);
-  }
-  return ids;
-}
-async function isMainBotSession(sessionId, opts = {}) {
-  const wanted = (sessionId ?? "").trim();
-  if (wanted === "")
-    return false;
-  return (await mainBotSessionIds(opts)).has(wanted);
-}
 function botLabelOf(botId, botName) {
   if (botName !== undefined && botName !== "")
     return botName;
-  return botId ?? "the dispatching Bot";
+  return botId ?? "the dispatching Session";
 }
-function currentSessionOf(bot) {
-  const sessionId = bot?.sessionId;
-  return typeof sessionId === "string" ? sessionId : "";
-}
-function botNameOf(bot, fallbackId) {
-  const name = bot?.name;
-  return typeof name === "string" && name !== "" ? name : fallbackId;
-}
-async function resolveBotOfSession(sessionId, opts = {}) {
-  const wanted = (sessionId ?? "").trim();
-  if (wanted === "")
-    return;
-  const state = opts.botState ?? await readBotState(opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home));
-  if (state === undefined)
-    return;
-  const bots = Object.entries(state.bots).filter(([, bot2]) => typeof bot2 === "object" && bot2 !== null);
-  for (const [botId2, bot2] of bots) {
-    if (currentSessionOf(bot2) === wanted) {
-      return { botId: botId2, botName: botNameOf(bot2, botId2), sessionId: wanted, matchedBy: "current" };
-    }
-  }
-  const segmentHits = [];
-  for (const [botId2, bot2] of bots) {
-    const segments = Array.isArray(bot2.segments) ? bot2.segments : [];
-    const hit = segments.some((segment) => typeof segment === "object" && segment !== null && segment.sessionId === wanted);
-    if (hit)
-      segmentHits.push([botId2, bot2]);
-  }
-  if (segmentHits.length !== 1)
-    return;
-  const [botId, bot] = segmentHits[0];
-  const current = currentSessionOf(bot);
-  if (current === "")
-    return;
-  return { botId, botName: botNameOf(bot, botId), sessionId: current, matchedBy: "segments" };
-}
-async function resolveDispatcherTarget(record, opts = {}) {
-  const ledgerId = typeof record?.dispatcherSessionId === "string" ? record.dispatcherSessionId : "";
-  const recordedBotId = typeof record?.dispatcherBotId === "string" ? record.dispatcherBotId : "";
-  if (recordedBotId !== "") {
-    const state = opts.botState ?? await readBotState(opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home));
-    const bot = state?.bots[recordedBotId];
-    const current = currentSessionOf(bot);
-    if (bot !== undefined && typeof bot === "object" && current !== "") {
-      return { sessionId: current, botId: recordedBotId, botName: botNameOf(bot, recordedBotId), botKnown: true, authoritative: true, source: "bot-id" };
-    }
-    return { sessionId: ledgerId, botId: recordedBotId, botKnown: true, authoritative: false, source: "bot-id" };
-  }
-  if (ledgerId === "")
-    return { sessionId: "", botKnown: false, authoritative: false, source: "legacy" };
-  const bySession = await resolveBotOfSession(ledgerId, opts);
-  if (bySession === undefined)
-    return { sessionId: ledgerId, botKnown: false, authoritative: false, source: "legacy" };
-  return {
-    sessionId: bySession.sessionId,
-    botId: bySession.botId,
-    botName: bySession.botName,
-    botKnown: true,
-    authoritative: true,
-    source: bySession.matchedBy === "current" ? "current-session" : "segments"
-  };
+function legacyReceiptTarget(record) {
+  const sessionId = typeof record?.dispatcherSessionId === "string" ? record.dispatcherSessionId : "";
+  return { sessionId, botKnown: false, authoritative: false, source: "legacy" };
 }
 var LEDGER_FILE = "dispatched-sessions.jsonl";
-function sessionCreateDir(env = process.env, home = homedir2()) {
+function worksessionCreateDir(env = process.env, home = homedir2()) {
   const root = (env.DSH_HOME ?? "").trim() || join3(home, ".dsh");
-  return join3(root, "bot", "session-create");
+  return join3(root, "worksession-create");
 }
 function defaultLedgerPath(env = process.env, home = homedir2()) {
   const explicit = (env.DSH_SESSION_CREATE_LEDGER ?? "").trim();
   if (explicit !== "")
     return explicit;
-  return join3(sessionCreateDir(env, home), LEDGER_FILE);
+  return join3(worksessionCreateDir(env, home), LEDGER_FILE);
 }
 function headOf(text, max) {
   if (text.length <= max)
@@ -1552,7 +1439,7 @@ function armLedgerTick(ledgerPath) {
   const handle = setTimeout(() => {
     ledgerTicks.delete(ledgerPath);
     runLedgerMaintenance(ledgerPath).catch((error) => {
-      console.warn(`[dsbot-session-create] the ledger maintenance tick for ${ledgerPath} failed (${reasonOf(error)}).`);
+      console.warn(`[dsh-worksession-create] the ledger maintenance tick for ${ledgerPath} failed (${reasonOf(error)}).`);
     });
   }, markFlushMs());
   unrefTimer(handle);
@@ -1571,7 +1458,7 @@ async function flushMarksLocked(ledgerPath) {
   try {
     await appendFile(ledgerPath, text, "utf8");
   } catch (error) {
-    console.warn(`[dsbot-session-create] ${queue.size} ledger mark(s) could not be written to ${ledgerPath} (${reasonOf(error)}); they stay queued for the next flush.`);
+    console.warn(`[dsh-worksession-create] ${queue.size} ledger mark(s) could not be written to ${ledgerPath} (${reasonOf(error)}); they stay queued for the next flush.`);
     armLedgerTick(ledgerPath);
     return;
   }
@@ -1591,7 +1478,7 @@ async function trimLedgerOnTick(ledgerPath) {
   try {
     await withLedgerLock(ledgerPath, () => trimLedgerLocked(ledgerPath));
   } catch (error) {
-    console.warn(`[dsbot-session-create] the dispatch ledger ${ledgerPath} could not be trimmed (${reasonOf(error)}).`);
+    console.warn(`[dsh-worksession-create] the dispatch ledger ${ledgerPath} could not be trimmed (${reasonOf(error)}).`);
   }
 }
 async function runLedgerMaintenance(ledgerPath) {
@@ -1701,7 +1588,7 @@ async function trimLedgerLocked(ledgerPath, options = {}) {
     try {
       await mutateOutbox(outboxPath, (entries) => closed.reduce(settle, entries), closedAt);
     } catch (error) {
-      console.warn(`[dsbot-session-create] ${closed.length} record-gone receipt(s) for trimmed ledger rows could not be written to the receipt outbox (${reasonOf(error)}).`);
+      console.warn(`[dsh-worksession-create] ${closed.length} record-gone receipt(s) for trimmed ledger rows could not be written to the receipt outbox (${reasonOf(error)}).`);
     }
   }
   return { outcome: "trimmed", sessions: keptRecords.length };
@@ -2090,12 +1977,11 @@ function createDispatchNotifier(deps = {}) {
     fn();
   }, ms));
   const clearTimer = deps.clearTimer ?? ((handle2) => clearTimeout(handle2));
-  const log = deps.log ?? ((line) => console.warn(`[dsbot-session-create] ${line}`));
+  const log = deps.log ?? ((line) => console.warn(`[dsh-worksession-create] ${line}`));
   const outboxPath = deps.outboxPath ?? defaultOutboxPath(deps.env ?? process.env, deps.home ?? homedir2(), ledgerPath);
   const outboxOff = ((deps.env ?? process.env)[RECEIPT_OUTBOX_DISABLE_ENV] ?? "").trim() === "1";
   const backoff = deps.backoffMs ?? RECEIPT_BACKOFF_MS;
   const maxAttempts = deps.maxAttempts ?? RECEIPT_MAX_ATTEMPTS;
-  const botStateOpts = { botStatePath: deps.botStatePath, env: deps.env, home: deps.home };
   const pending = new Map;
   const notified = new Set;
   const endingSent = new Set;
@@ -2245,7 +2131,7 @@ function createDispatchNotifier(deps = {}) {
       await closeReceiptOfTurn(sessionId, endTime, { status: "delivered", closedAt: now(), deliveredAt: record.notifiedAt });
       return "closed";
     }
-    const dispatching = await resolveDispatcherTarget(record, botStateOpts);
+    const dispatching = deps.identityOf?.()?.resolveReceiptTarget(record) ?? legacyReceiptTarget(record);
     let dispatcher = dispatching.sessionId;
     let authoritative = dispatching.authoritative;
     let botId = dispatching.botId;
@@ -2315,10 +2201,11 @@ function createDispatchNotifier(deps = {}) {
       }
     }
     let target = await resolveQuietly(controller, dispatcher);
-    if ((target === undefined || target.error !== undefined || target.agent === undefined) && record.returnTo) {
+    const identity = deps.identityOf?.();
+    if ((target === undefined || target.error !== undefined || target.agent === undefined) && record.returnTo && identity !== undefined) {
       try {
-        const reResolved = await resolveReturnTo(record.returnTo, { botStatePath: deps.botStatePath, env: deps.env, home: deps.home });
-        if (reResolved.sessionId && reResolved.sessionId !== dispatcher) {
+        const reResolved = identity.resolveReturnTarget(record.returnTo);
+        if (reResolved !== undefined && reResolved.sessionId && reResolved.sessionId !== dispatcher) {
           dispatcher = reResolved.sessionId;
           authoritative = true;
           if (reResolved.botId !== undefined)
@@ -2366,7 +2253,7 @@ function createDispatchNotifier(deps = {}) {
             ...entry,
             deliveredTo: dispatcher,
             ghostDeliveredAt: now(),
-            ...botId === undefined ? {} : { dispatcherBotId: botId }
+            ...botId === undefined ? {} : { dispatcherRef: botId }
           } : entry), now());
         } catch (error) {
           log(`the receipt outbox could not record the ghost delivery for ${sessionId} (${reasonOf(error)}).`);
@@ -2394,7 +2281,7 @@ function createDispatchNotifier(deps = {}) {
       }
     }
     if (dispatcher !== record.dispatcherSessionId) {
-      log(`the receipt for ${sessionId} was re-addressed from ${record.dispatcherSessionId} to ${dispatcher} (Bot ${botLabelOf(botId, dispatching.botName)} rotated its Session).`);
+      log(`the receipt for ${sessionId} was re-addressed from ${record.dispatcherSessionId} to ${dispatcher} (${botLabelOf(botId, dispatching.botName)} rotated its Session).`);
     }
     log(`receipt for ${sessionId} delivered to the dispatching Session ${dispatcher}.`);
     await closeReceiptOfTurn(sessionId, endTime, {
@@ -2402,7 +2289,7 @@ function createDispatchNotifier(deps = {}) {
       closedAt: now(),
       deliveredAt: endTime,
       deliveredTo: dispatcher,
-      ...botId === undefined ? {} : { dispatcherBotId: botId }
+      ...botId === undefined ? {} : { dispatcherRef: botId }
     });
     if (isEnding)
       endingSent.add(receiptId);
@@ -2467,7 +2354,7 @@ function createDispatchNotifier(deps = {}) {
       sessionId,
       headSeq: reply.seq,
       dispatcherSessionId: dispatcher,
-      ...record.dispatcherBotId === undefined ? {} : { dispatcherBotId: record.dispatcherBotId },
+      ...record.dispatcherRef === undefined ? {} : { dispatcherRef: record.dispatcherRef },
       ...record.returnTo === undefined ? {} : { returnTo: record.returnTo },
       mark,
       ...turn === undefined ? {} : { turn },
@@ -2505,7 +2392,7 @@ function createDispatchNotifier(deps = {}) {
       sessionId,
       headSeq: endTime,
       dispatcherSessionId: dispatcher,
-      ...record.dispatcherBotId === undefined ? {} : { dispatcherBotId: record.dispatcherBotId },
+      ...record.dispatcherRef === undefined ? {} : { dispatcherRef: record.dispatcherRef },
       ...record.returnTo === undefined ? {} : { returnTo: record.returnTo },
       mark: "",
       ...turn === undefined ? {} : { turn },
@@ -2676,10 +2563,14 @@ function createDispatchNotifier(deps = {}) {
 function installDispatchNotify(ctx, opts = {}) {
   const on = ctx?.on;
   if (typeof on !== "function") {
-    console.warn("[dsbot-session-create] this harness context has no `on`, so a Session that finishes cannot report back by itself; read_session_transcript still works.");
+    console.warn("[dsh-worksession-create] this harness context has no `on`, so a Session that finishes cannot report back by itself; read_session_transcript still works.");
     return;
   }
-  const notifier = createDispatchNotifier({ ...opts, controllerOf: () => resolveServices(ctx).sessionController });
+  const notifier = createDispatchNotifier({
+    ...opts,
+    controllerOf: () => resolveServices(ctx).sessionController,
+    identityOf: () => ctx.get?.(WORKSESSION_IDENTITY_SERVICE)
+  });
   on.call(ctx, "session/event", (session, event) => {
     notifier.onEvent(session, event);
   });
@@ -2694,7 +2585,7 @@ var AUTORESUME_PENDING_NAME = "restart-pending.json";
 var AUTORESUME_ACK_NAME = "restart-pending.ack.json";
 function resolveAutoresumeStateDir(env = process.env, home = homedir3()) {
   const explicit = (env[AUTORESUME_STATE_DIR_ENV] ?? "").trim();
-  return explicit !== "" ? explicit : sessionCreateDir(env, home);
+  return explicit !== "" ? explicit : worksessionCreateDir(env, home);
 }
 var AUTORESUME_STATE_DIR = resolveAutoresumeStateDir();
 var AUTORESUME_PENDING_FILE = join4(AUTORESUME_STATE_DIR, AUTORESUME_PENDING_NAME);
@@ -2769,7 +2660,7 @@ async function readAckedWrittenAt(ackFile, readText, log) {
 }
 async function runAutoResume(deps = {}) {
   const env = deps.env ?? process.env;
-  const log = deps.log ?? ((line) => console.warn(`[dsbot-session-create] ${line}`));
+  const log = deps.log ?? ((line) => console.warn(`[dsh-worksession-create] ${line}`));
   const attempts = Number.isFinite(deps.attempt) && deps.attempt >= 1 ? Math.trunc(deps.attempt) : 1;
   if (env[AUTORESUME_ENV_FLAG] === "1") {
     const reason = `${AUTORESUME_ENV_FLAG}=1`;
@@ -2869,7 +2760,7 @@ function defaultSchedule(fn, ms) {
   return handle;
 }
 function installAutoResume(ctx, opts = {}) {
-  const log = opts.log ?? ((line) => console.warn(`[dsbot-session-create] ${line}`));
+  const log = opts.log ?? ((line) => console.warn(`[dsh-worksession-create] ${line}`));
   const env = opts.env ?? process.env;
   if (env[AUTORESUME_ENV_FLAG] === "1") {
     log(`startup self-check is off (${AUTORESUME_ENV_FLAG}=1); no pointer will be read.`);
@@ -2982,7 +2873,7 @@ function launchOptionsPath(env, home) {
   const override = env[LAUNCH_OPTIONS_ENV]?.trim();
   if (override)
     return override;
-  return join5(sessionCreateDir(env, home), LAUNCH_OPTIONS_FILE);
+  return join5(worksessionCreateDir(env, home), LAUNCH_OPTIONS_FILE);
 }
 function asPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
@@ -3171,7 +3062,7 @@ function buildFields(current, template, candidates, modelState, hostDefaults) {
       editable: true,
       value: current.effort,
       ...effortOptions.length > 0 ? { options: effortOptions } : {},
-      hint: defaultEffort === "" ? "空＝跟随派活 Bot；模型未钉时不生效" : `宿主当前默认：${defaultEffort}`
+      hint: defaultEffort === "" ? "空＝跟随派活会话；模型未钉时不生效" : `宿主当前默认：${defaultEffort}`
     },
     {
       name: "permission",
@@ -3578,266 +3469,6 @@ async function loadPresetPrompt(services) {
   }
 }
 
-// src/guards.ts
-var SHELL_TOOLS = new Set(["ops_bash", "pwsh", "bash"]);
-var MIN_FOREGROUND_SLEEP_SECONDS = 20;
-var READ_THROTTLE_WINDOW_MS = 10 * 60 * 1000;
-var SCHEDULE_GUARD_WINDOW_MS = 10 * 60 * 1000;
-var THROTTLE_NOTICE_KIND = "IN_FLIGHT_READ_THROTTLED";
-var SCHEDULE_GUARD_KIND = "IN_FLIGHT_SCHEDULE_TIMER";
-var FOREGROUND_SLEEP_KIND = "MAIN_SESSION_FOREGROUND_SLEEP";
-var SLEEP_UNIT_SECONDS = { "": 1, s: 1, m: 60, h: 3600, d: 86400 };
-function parseGnuSleepToken(token) {
-  const m = /^([0-9]*\.?[0-9]+)([smhd]?)$/i.exec(token.trim());
-  if (m === null)
-    return;
-  const value = Number(m[1]);
-  if (!Number.isFinite(value) || value < 0)
-    return;
-  const unit = SLEEP_UNIT_SECONDS[(m[2] ?? "").toLowerCase()];
-  if (unit === undefined)
-    return;
-  return value * unit;
-}
-function parseStartSleepArgs(args) {
-  const ms = /(?:-milliseconds|-ms|-m)\s+([0-9]*\.?[0-9]+)/i.exec(args);
-  if (ms !== null) {
-    const value = Number(ms[1]);
-    return Number.isFinite(value) ? value / 1000 : undefined;
-  }
-  const sec = /(?:-seconds|-s)\s+([0-9]*\.?[0-9]+)/i.exec(args);
-  if (sec !== null) {
-    const value = Number(sec[1]);
-    return Number.isFinite(value) ? value : undefined;
-  }
-  const positional = /^\s*([0-9]*\.?[0-9]+)/.exec(args);
-  if (positional !== null) {
-    const value = Number(positional[1]);
-    return Number.isFinite(value) ? value : undefined;
-  }
-  return;
-}
-function scanLongSleeps(command, thresholdSeconds = MIN_FOREGROUND_SLEEP_SECONDS) {
-  const hits = [];
-  if (typeof command !== "string" || command.trim() === "")
-    return hits;
-  for (const match of command.matchAll(/\bstart-sleep\b([^\n;&|]*)/gi)) {
-    const seconds = parseStartSleepArgs(match[1] ?? "");
-    if (seconds !== undefined && seconds >= thresholdSeconds) {
-      hits.push({ seconds, kind: "start-sleep", snippet: (match[0] ?? "").trim() });
-    }
-  }
-  for (const match of command.matchAll(/(?<![\w-])sleep\b([^\n;&|]*)/gi)) {
-    const args = match[1] ?? "";
-    for (const token of args.split(/\s+/)) {
-      const seconds = parseGnuSleepToken(token);
-      if (seconds === undefined)
-        continue;
-      if (seconds >= thresholdSeconds) {
-        hits.push({ seconds, kind: "sleep", snippet: `sleep ${token}`.trim() });
-        break;
-      }
-    }
-  }
-  return hits;
-}
-function findLongSleep(command, thresholdSeconds = MIN_FOREGROUND_SLEEP_SECONDS) {
-  return scanLongSleeps(command, thresholdSeconds)[0];
-}
-
-class ReadThrottle {
-  windowMs;
-  now;
-  last = new Map;
-  constructor(windowMs = READ_THROTTLE_WINDOW_MS, now = Date.now) {
-    this.windowMs = windowMs;
-    this.now = now;
-  }
-  check(key) {
-    const at = this.now();
-    const previous = this.last.get(key);
-    if (previous !== undefined && at - previous < this.windowMs)
-      return { allow: false, lastAt: previous };
-    this.last.set(key, at);
-    return { allow: true };
-  }
-  peek(key) {
-    return this.last.get(key);
-  }
-  reset() {
-    this.last.clear();
-  }
-}
-function parseDtstart(rrule) {
-  const m = /DTSTART[^:\n]*:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)/i.exec(rrule);
-  if (m === null)
-    return;
-  const [year, month, day, hour, minute, second] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(Number);
-  const base = Date.UTC(year, month - 1, day, hour, minute, second);
-  if (!Number.isFinite(base))
-    return;
-  return m[7].toUpperCase() === "Z" ? base : base - 8 * 60 * 60 * 1000;
-}
-function freqOf(rrule) {
-  const m = /FREQ=([A-Z]+)/i.exec(rrule);
-  return m === null ? "" : (m[1] ?? "").toUpperCase();
-}
-function scheduleVerdict(args, now, windowMs = SCHEDULE_GUARD_WINDOW_MS) {
-  if (args?.target === "new_once" || args?.target === "new")
-    return { deny: false };
-  const rrule = typeof args.rrule === "string" ? args.rrule : "";
-  if (rrule.trim() === "")
-    return { deny: false };
-  const freq = freqOf(rrule);
-  const highFrequency = freq === "SECONDLY" || freq === "MINUTELY";
-  const dtstart = parseDtstart(rrule);
-  const soon = dtstart !== undefined && dtstart <= now + windowMs;
-  if (!highFrequency && !soon)
-    return { deny: false };
-  const why = highFrequency ? `a high-frequency rule (FREQ=${freq}) fires again within minutes` : "its next trigger is within 10 minutes";
-  return {
-    deny: true,
-    reason: `Refused: a dispatch from this main session is still in flight, so target=this_session with ${why} ` + "is a timer used to poll for the receipt. The receipt arrives by itself when the dispatched Session finishes — " + "end this turn and wait for it instead of scheduling a timer. (A timer for something the user explicitly asked for " + "is allowed once no dispatch of yours is in flight.)"
-  };
-}
-var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-async function targetRunning(ctx, sessionId) {
-  const controller = ctx.sessionController;
-  if (typeof controller?.resolveAgent !== "function")
-    return false;
-  try {
-    const resolved = await controller.resolveAgent(sessionId);
-    return isRecord(resolved) && !("error" in resolved) && isRecord(resolved.agent) && resolved.agent.status === "running";
-  } catch {
-    return false;
-  }
-}
-async function runningInFlightDispatches(ctx, callerSessionId, opts) {
-  let records;
-  try {
-    records = await readLedger(opts.ledgerPath ?? defaultLedgerPath());
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const record of records) {
-    if (record.dispatcherSessionId !== callerSessionId)
-      continue;
-    if (typeof record.notifiedAt === "number")
-      continue;
-    if (await targetRunning(ctx, record.sessionId))
-      out.push(record);
-  }
-  return out;
-}
-function sleepRefusal(hit, thresholdSeconds) {
-  const seconds = Number.isInteger(hit.seconds) ? String(hit.seconds) : hit.seconds.toFixed(1);
-  return `Refused: this is the Bot's main session, and the command waits in the foreground for ${seconds}s ` + `(≥${thresholdSeconds}s). Foreground waiting here only burns the main session's turn; the command does not need to run. ` + "Correct exits: (1) a dispatched Session's receipt arrives by itself once it finishes — end this turn and wait for it; " + "(2) for a local long-running task, start it with run_in_background and collect it with job_output({wait:true}); " + "(3) work sessions are not restricted — dispatch the waiting there. Nothing was run.";
-}
-function readThrottleNotice(target) {
-  return `Not read again: Session ${target} is still running and no terminal receipt has arrived for this dispatch yet. ` + "You already read it once within the last 10 minutes; the receipt will arrive by itself when it finishes — " + "end this turn instead of polling. This throttle applies only to the Bot's main session while a dispatch is in flight. " + "To read the full transcript anyway (the user explicitly asked), call read_session_transcript with full: true.";
-}
-function listThrottleNotice() {
-  return "Not listed again: a dispatch from this main session is still running with no terminal receipt yet, and you listed " + "the dispatches once within the last 10 minutes; the receipt will arrive by itself — end this turn instead of polling. " + "To list anyway (the user explicitly asked), call list_dispatched_sessions with full: true.";
-}
-function installToolGuards(ctx, deps = {}) {
-  const on = ctx.on;
-  if (typeof on !== "function")
-    return;
-  const now = deps.now ?? (() => Date.now());
-  const threshold = deps.sleepThresholdSeconds ?? MIN_FOREGROUND_SLEEP_SECONDS;
-  const throttle = deps.throttle ?? new ReadThrottle(deps.readWindowMs ?? READ_THROTTLE_WINDOW_MS, now);
-  const botOpts = deps.botStatePath === undefined ? {} : { botStatePath: deps.botStatePath };
-  const ledgerOpts = { ledgerPath: deps.ledgerPath };
-  on("tools/pre-execute", async (exec, next) => {
-    try {
-      const toolName = typeof exec?.name === "string" ? exec.name : "";
-      const caller = dispatcherSessionOf(exec);
-      if (caller === undefined || !await isMainBotSession(caller, botOpts))
-        return next();
-      if (SHELL_TOOLS.has(toolName)) {
-        const args = isRecord(exec.arguments) ? exec.arguments : undefined;
-        if (args === undefined)
-          return next();
-        if (typeof args.script_path === "string" && args.script_path.trim() !== "")
-          return next();
-        if (typeof args.command !== "string")
-          return next();
-        const hit = findLongSleep(args.command, threshold);
-        if (hit === undefined)
-          return next();
-        const denial = {
-          kind: "deny",
-          reason: sleepRefusal(hit, threshold),
-          info: { name: FOREGROUND_SLEEP_KIND, code: FOREGROUND_SLEEP_KIND, seconds: hit.seconds }
-        };
-        return denial;
-      }
-      if (toolName === "schedule_create") {
-        const running = await runningInFlightDispatches(ctx, caller, ledgerOpts);
-        if (running.length === 0)
-          return next();
-        const verdict = scheduleVerdict(isRecord(exec.arguments) ? exec.arguments : {}, now(), deps.scheduleWindowMs ?? SCHEDULE_GUARD_WINDOW_MS);
-        if (!verdict.deny)
-          return next();
-        const denial = {
-          kind: "deny",
-          reason: verdict.reason,
-          info: { name: SCHEDULE_GUARD_KIND, code: SCHEDULE_GUARD_KIND }
-        };
-        return denial;
-      }
-      if (toolName === "read_session_transcript") {
-        const args = isRecord(exec.arguments) ? exec.arguments : {};
-        if (args.full === true)
-          return next();
-        const target = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
-        if (target === "")
-          return next();
-        let record;
-        try {
-          record = (await readLedger(ledgerOpts.ledgerPath ?? defaultLedgerPath())).find((item) => item.sessionId === target);
-        } catch {
-          return next();
-        }
-        if (record === undefined || typeof record.notifiedAt === "number")
-          return next();
-        if (!await targetRunning(ctx, target))
-          return next();
-        const decision = throttle.check(`read|${caller}|${target}`);
-        if (decision.allow)
-          return next();
-        const denial = {
-          kind: "deny",
-          reason: readThrottleNotice(target),
-          info: { name: THROTTLE_NOTICE_KIND, code: THROTTLE_NOTICE_KIND, lastReadAt: decision.lastAt }
-        };
-        return denial;
-      }
-      if (toolName === "list_dispatched_sessions") {
-        const args = isRecord(exec.arguments) ? exec.arguments : {};
-        if (args.full === true)
-          return next();
-        const running = await runningInFlightDispatches(ctx, caller, ledgerOpts);
-        if (running.length === 0)
-          return next();
-        const decision = throttle.check(`list|${caller}`);
-        if (decision.allow)
-          return next();
-        const denial = {
-          kind: "deny",
-          reason: listThrottleNotice(),
-          info: { name: THROTTLE_NOTICE_KIND, code: THROTTLE_NOTICE_KIND, lastReadAt: decision.lastAt }
-        };
-        return denial;
-      }
-      return next();
-    } catch {
-      return next();
-    }
-  });
-}
-
 // src/index.ts
 var name = "session-create";
 var inject = ["tools"];
@@ -3853,13 +3484,13 @@ var CREATE_DESCRIPTION_BASE = [
   "Optionally set the Session's agent preset (`preset`) and permission mode (`permission`) before it starts; an omitted `permission` opens the Session at `danger-full-access`.",
   "When `model` is omitted, the Session follows the host's global default model (selected in the DSH GUI). Pin a specific model only by giving `model` as `provider/model`; if an explicit model cannot be resolved, the Session still starts and the difference is reported in `modelNote`. A config file may also supply these launch options; see `launch-options.json`.",
   "The session id is written to a dispatch ledger, so its result can be collected later with read_session_transcript.",
-  "Use it to open a work line in a project without creating a Bot. The Session belongs to the user, not to any Bot.",
+  "Use it to open a work line in a project. The Session belongs to the user, not to the calling Session.",
   'When it finishes, that Session must write exactly one terminal mark in its final reply, and there are only two: [DISPATCH DONE] (the whole task is done) or [DISPATCH BLOCKED] (stopped: stuck, cannot continue, or the user must decide something). A turn that ends normally is answered only when that mark is present: with it you get a receipt, without it you get nothing, so a reply with no mark reads as "this round is over, still waiting on work I dispatched". A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) is answered differently: you get an end-of-turn receipt naming that reason, so an abnormal end never reads as "still running". Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. The plugin appends the mark requirement to the prompt automatically, so you do not need to repeat it; if your prompt already names a specific mark, the Session follows yours.'
 ].join(" ");
 var DISPATCH_CHECKLIST = [
   "派会话前先自问三句：",
   "① 要落盘还是回传？落盘就在 prompt 里写死输出路径，只回摘要+路径。",
-  "② 只有 Main Bot 能派吗？（值不值得做／范围多大／谁收口提交——三条不全就别派，交清单给 Main Bot）",
+  "② 只有主控会话能派吗？（值不值得做／范围多大／谁收口提交——三条不全就别派，交清单给主控会话）",
   "③ 派出去就管到底：prompt 写清终点（改完→测过→本地 commit），不许写「先别提交」。"
 ].join(`
 `);
@@ -3880,13 +3511,13 @@ var READ_DESCRIPTION = [
   "Read back what a Session has said and where it stands, by session id: its latest messages (oldest first) and whether its current turn has already ended.",
   "This is how a dispatched Session's result is collected without opening it by hand: pass the id from create_session or from the dispatch ledger.",
   "`last` sets how many messages to bring back (1..200, default 40); older ones remain readable with a bigger value.",
-  "While a dispatch is still running and its terminal receipt has not arrived, the Bot main session may read the same target only once per 10 minutes; later reads return a notice without the body. Pass `full: true` only when the user explicitly asked for the full transcript — it bypasses that throttle."
+  "Pass `full: true` only when the user explicitly asked for the full transcript."
 ].join(" ");
 var LIST_DESCRIPTION = [
   "List the Sessions this plugin dispatched, newest first, with each one's state right now: still working, its last turn finished, or a read error.",
   "By default only the dispatches made by the calling Session are listed; pass `all: true` to see every dispatch in the ledger.",
   "Use it to see which dispatches are ready to collect; read_session_transcript then gives the content.",
-  "While a dispatch from the Bot main session is still running with no terminal receipt, the list is shown once per 10 minutes; later calls return a notice without the list. Pass `full: true` only when the user explicitly asked — it bypasses that throttle."
+  "Pass `full: true` only when the user explicitly asked."
 ].join(" ");
 function statusLine(transcript) {
   const how = transcript.statusFrom === "host" ? "the harness reports this Session as" : "";
@@ -3947,10 +3578,10 @@ function apply(ctx) {
   const seenRead = preflightRead(services);
   const seenMessage = preflightMessage(services);
   const seenOptions = preflightOptions(services);
-  console.log(seen.length === 0 ? "[dsbot-session-create] loaded; the host services create_session needs were all present at load." : `[dsbot-session-create] loaded; at load MISSING: ${seen.join(", ")} (the tool re-checks on every call)`);
-  console.log(seenRead.length === 0 ? "[dsbot-session-create] loaded; the host services the read-back tools need were all present at load." : `[dsbot-session-create] loaded; at load MISSING for read-back: ${seenRead.join(", ")} (the tools re-check on every call)`);
-  console.log(seenMessage.length === 0 ? "[dsbot-session-create] loaded; the host services session_message needs were all present at load." : `[dsbot-session-create] loaded; at load MISSING for session_message: ${seenMessage.join(", ")} (the tool re-checks on every call)`);
-  console.log(seenOptions.length === 0 ? "[dsbot-session-create] loaded; the host services the session options need were all present at load." : `[dsbot-session-create] loaded; at load MISSING for session options: ${seenOptions.join(", ")} (create_session re-checks on every call)`);
+  console.log(seen.length === 0 ? "[dsh-worksession-create] loaded; the host services create_session needs were all present at load." : `[dsh-worksession-create] loaded; at load MISSING: ${seen.join(", ")} (the tool re-checks on every call)`);
+  console.log(seenRead.length === 0 ? "[dsh-worksession-create] loaded; the host services the read-back tools need were all present at load." : `[dsh-worksession-create] loaded; at load MISSING for read-back: ${seenRead.join(", ")} (the tools re-check on every call)`);
+  console.log(seenMessage.length === 0 ? "[dsh-worksession-create] loaded; the host services session_message needs were all present at load." : `[dsh-worksession-create] loaded; at load MISSING for session_message: ${seenMessage.join(", ")} (the tool re-checks on every call)`);
+  console.log(seenOptions.length === 0 ? "[dsh-worksession-create] loaded; the host services the session options need were all present at load." : `[dsh-worksession-create] loaded; at load MISSING for session options: ${seenOptions.join(", ")} (create_session re-checks on every call)`);
   const register = services.tools?.register?.bind(services.tools);
   const presetState = { enriched: false };
   const createTool = defineTool({
@@ -3967,7 +3598,7 @@ function apply(ctx) {
       model: { type: "string", description: "Model for the new Session, written `provider/model`. Omit it and the Session follows the host's global default model (selected in the DSH GUI), unless `launch-options.json` has a non-empty `model`. A string without one slash, or with an empty side, is refused and no Session is made." },
       effort: { type: "string", description: "Reasoning effort for the new Session (passed through only when `model` is also given). Omit it and, when the model is pinned, the dispatching Session's own effort is passed through, unless `launch-options.json` has a non-empty `effort`." },
       team_mode: { type: "boolean", description: "true = enable the host's agent-team mode for the new Session right after it is created, before the prompt. When omitted, `launch-options.json` decides; `false` unless that config sets `team_mode` true. Fails closed: if the host has no such capability the Session is archived and nothing is started." },
-      return_to: { type: "string", description: 'Name, alias, or id of the Bot to receive the completion receipt (e.g. "设计" or "design"). If omitted, returns to the dispatching Session.' }
+      return_to: { type: "string", description: "Session id to receive the completion receipt (a `session-…` id). If omitted, returns to the dispatching Session." }
     },
     output,
     async execute(args, exec) {
@@ -3984,7 +3615,7 @@ function apply(ctx) {
           result.effort === undefined ? "" : `effort ${result.effort}`,
           result.team_mode === true ? "team mode on" : ""
         ].filter((part) => part !== "");
-        const returnToNote = result.returnTo === undefined ? "" : `- receipt target: Bot "${result.returnTo}"${result.returnToSessionId ? ` (session ${result.returnToSessionId})` : ""}`;
+        const returnToNote = result.returnTo === undefined ? "" : `- receipt target: "${result.returnTo}"${result.returnToSessionId ? ` (session ${result.returnToSessionId})` : ""}`;
         const permissionNote = result.permissionNote === undefined ? "" : `NOTE: ${result.permissionNote}`;
         const modelNote = result.modelNote === undefined ? "" : `NOTE: ${result.modelNote}`;
         const presetNote = result.presetNote === undefined ? "" : `- ${result.presetNote}`;
@@ -4016,7 +3647,7 @@ function apply(ctx) {
     parameters: {
       sessionId: { type: "string", required: true, description: "The Session to read: the id create_session returned, or one listed by list_dispatched_sessions. It cannot be omitted — a dispatch can never be guessed." },
       last: { type: "number", description: "How many of the newest messages to bring back (1..200; default 40)." },
-      full: { type: "boolean", description: "Set true only when the user explicitly asked to read the full transcript; it bypasses the in-flight read throttle that otherwise lets the Bot main session read a still-running dispatch once per 10 minutes." }
+      full: { type: "boolean", description: "Set true only when the user explicitly asked to read the full transcript." }
     },
     output,
     async execute(args) {
@@ -4036,7 +3667,7 @@ function apply(ctx) {
     parameters: {
       limit: { type: "number", description: "How many of the newest dispatches to show (1..20; default 5)." },
       all: { type: "boolean", description: "List every dispatch in the ledger instead of only the ones made by the calling Session (default false; for auditing)." },
-      full: { type: "boolean", description: "Set true only when the user explicitly asked; it bypasses the in-flight list throttle that otherwise lets the Bot main session list still-running dispatches once per 10 minutes." }
+      full: { type: "boolean", description: "Set true only when the user explicitly asked." }
     },
     output,
     async execute(args, exec) {
@@ -4090,7 +3721,6 @@ function apply(ctx) {
   }));
   refreshCreateDescription(createTool, ctx, presetState);
   installPanel(ctx);
-  installToolGuards(ctx);
   installDispatchNotify(ctx);
   installAutoResume(ctx);
 }

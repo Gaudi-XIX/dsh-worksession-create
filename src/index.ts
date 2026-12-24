@@ -9,9 +9,6 @@ import { installPanel } from './panel'
 import {
   SessionCreateError,
   createSessionIn,
-  defaultBotStatePath,
-  resolveReturnTo,
-  type CreateSessionOptions,
   dispatcherSessionOf,
   installDispatchNotify,
   listDispatchedIn,
@@ -31,7 +28,6 @@ import {
   type Transcript,
 } from './core'
 import { fallbackPresetPrompt, loadPresetPrompt } from './preset-prompt'
-import { installToolGuards } from './guards'
 
 export const name = 'session-create'
 export const inject = ['tools']
@@ -49,7 +45,7 @@ const CREATE_DESCRIPTION_BASE = [
   'Optionally set the Session\'s agent preset (`preset`) and permission mode (`permission`) before it starts; an omitted `permission` opens the Session at `danger-full-access`.',
   'When `model` is omitted, the Session follows the host\'s global default model (selected in the DSH GUI). Pin a specific model only by giving `model` as `provider/model`; if an explicit model cannot be resolved, the Session still starts and the difference is reported in `modelNote`. A config file may also supply these launch options; see `launch-options.json`.',
   'The session id is written to a dispatch ledger, so its result can be collected later with read_session_transcript.',
-  'Use it to open a work line in a project without creating a Bot. The Session belongs to the user, not to any Bot.',
+  'Use it to open a work line in a project. The Session belongs to the user, not to the calling Session.',
   'When it finishes, that Session must write exactly one terminal mark in its final reply, and there are only two: [DISPATCH DONE] (the whole task is done) or [DISPATCH BLOCKED] (stopped: stuck, cannot continue, or the user must decide something). A turn that ends normally is answered only when that mark is present: with it you get a receipt, without it you get nothing, so a reply with no mark reads as "this round is over, still waiting on work I dispatched". A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) is answered differently: you get an end-of-turn receipt naming that reason, so an abnormal end never reads as "still running". Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. The plugin appends the mark requirement to the prompt automatically, so you do not need to repeat it; if your prompt already names a specific mark, the Session follows yours.',
 
 ].join(' ')
@@ -57,7 +53,7 @@ const CREATE_DESCRIPTION_BASE = [
 const DISPATCH_CHECKLIST = [
   '派会话前先自问三句：',
   '① 要落盘还是回传？落盘就在 prompt 里写死输出路径，只回摘要+路径。',
-  '② 只有 Main Bot 能派吗？（值不值得做／范围多大／谁收口提交——三条不全就别派，交清单给 Main Bot）',
+  '② 只有主控会话能派吗？（值不值得做／范围多大／谁收口提交——三条不全就别派，交清单给主控会话）',
   '③ 派出去就管到底：prompt 写清终点（改完→测过→本地 commit），不许写「先别提交」。',
 ].join('\n')
 
@@ -79,14 +75,14 @@ const READ_DESCRIPTION = [
   'Read back what a Session has said and where it stands, by session id: its latest messages (oldest first) and whether its current turn has already ended.',
   'This is how a dispatched Session\'s result is collected without opening it by hand: pass the id from create_session or from the dispatch ledger.',
   '`last` sets how many messages to bring back (1..200, default 40); older ones remain readable with a bigger value.',
-  'While a dispatch is still running and its terminal receipt has not arrived, the Bot main session may read the same target only once per 10 minutes; later reads return a notice without the body. Pass `full: true` only when the user explicitly asked for the full transcript — it bypasses that throttle.',
+  'Pass `full: true` only when the user explicitly asked for the full transcript.',
 ].join(' ')
 
 const LIST_DESCRIPTION = [
   'List the Sessions this plugin dispatched, newest first, with each one\'s state right now: still working, its last turn finished, or a read error.',
   'By default only the dispatches made by the calling Session are listed; pass `all: true` to see every dispatch in the ledger.',
   'Use it to see which dispatches are ready to collect; read_session_transcript then gives the content.',
-  'While a dispatch from the Bot main session is still running with no terminal receipt, the list is shown once per 10 minutes; later calls return a notice without the list. Pass `full: true` only when the user explicitly asked — it bypasses that throttle.',
+  'Pass `full: true` only when the user explicitly asked.',
 ].join(' ')
 
 function statusLine(transcript: Transcript): string {
@@ -168,25 +164,25 @@ export function apply(ctx: HostCtx): void {
   const seenOptions = preflightOptions(services)
   console.log(
     seen.length === 0
-      ? '[dsbot-session-create] loaded; the host services create_session needs were all present at load.'
-      : `[dsbot-session-create] loaded; at load MISSING: ${seen.join(', ')} (the tool re-checks on every call)`,
+      ? '[dsh-worksession-create] loaded; the host services create_session needs were all present at load.'
+      : `[dsh-worksession-create] loaded; at load MISSING: ${seen.join(', ')} (the tool re-checks on every call)`,
   )
   console.log(
     seenRead.length === 0
-      ? '[dsbot-session-create] loaded; the host services the read-back tools need were all present at load.'
-      : `[dsbot-session-create] loaded; at load MISSING for read-back: ${seenRead.join(', ')} (the tools re-check on every call)`,
+      ? '[dsh-worksession-create] loaded; the host services the read-back tools need were all present at load.'
+      : `[dsh-worksession-create] loaded; at load MISSING for read-back: ${seenRead.join(', ')} (the tools re-check on every call)`,
   )
   // 补话只需要 resolveAgent + prompt：单独报，不混进上面两条。
   console.log(
     seenMessage.length === 0
-      ? '[dsbot-session-create] loaded; the host services session_message needs were all present at load.'
-      : `[dsbot-session-create] loaded; at load MISSING for session_message: ${seenMessage.join(', ')} (the tool re-checks on every call)`,
+      ? '[dsh-worksession-create] loaded; the host services session_message needs were all present at load.'
+      : `[dsh-worksession-create] loaded; at load MISSING for session_message: ${seenMessage.join(', ')} (the tool re-checks on every call)`,
   )
   // 选项是可选能力：缺了只影响带 preset/permission 的派活，不影响其余调用 —— 单独报，不混进上面两条。
   console.log(
     seenOptions.length === 0
-      ? '[dsbot-session-create] loaded; the host services the session options need were all present at load.'
-      : `[dsbot-session-create] loaded; at load MISSING for session options: ${seenOptions.join(', ')} (create_session re-checks on every call)`,
+      ? '[dsh-worksession-create] loaded; the host services the session options need were all present at load.'
+      : `[dsh-worksession-create] loaded; at load MISSING for session options: ${seenOptions.join(', ')} (create_session re-checks on every call)`,
   )
 
   // 注册是一次性的、必须在加载时完成，所以这一处用当下的解析结果（tools 已在 inject 里，
@@ -209,13 +205,13 @@ export function apply(ctx: HostCtx): void {
         effort: { type: 'string', description: 'Reasoning effort for the new Session (passed through only when `model` is also given). Omit it and, when the model is pinned, the dispatching Session\'s own effort is passed through, unless `launch-options.json` has a non-empty `effort`.' },
         team_mode: { type: 'boolean', description: 'true = enable the host\'s agent-team mode for the new Session right after it is created, before the prompt. When omitted, `launch-options.json` decides; `false` unless that config sets `team_mode` true. Fails closed: if the host has no such capability the Session is archived and nothing is started.' },
 
-        return_to: { type: 'string', description: 'Name, alias, or id of the Bot to receive the completion receipt (e.g. "设计" or "design"). If omitted, returns to the dispatching Session.' },
+        return_to: { type: 'string', description: 'Session id to receive the completion receipt (a `session-…` id). If omitted, returns to the dispatching Session.' },
       },
       output,
       async execute(args: CreateArgs, exec?: unknown) {
         if (!presetState.enriched) void refreshCreateDescription(createTool, ctx, presetState)
         try {
-          // 派活人的会话 id 从工具执行上下文取（ds-bot 的形状是 exec.agent.session.id），
+          // 派活人的会话 id 从工具执行上下文取（宿主的形状是 exec.agent.session.id），
           // 记进台账：派出去的会话安静下来后，回执按这个地址投回去（core.installDispatchNotify）。
           const result = await createSessionIn(resolveServices(ctx), args, { dispatcherSessionId: dispatcherSessionOf(exec) })
           const renameNote = result.renamed ? '' : ' (the host would not rename it, so it keeps its default title)'
@@ -231,7 +227,7 @@ export function apply(ctx: HostCtx): void {
           ].filter(part => part !== '')
           const returnToNote = result.returnTo === undefined
             ? ''
-            : `- receipt target: Bot "${result.returnTo}"${result.returnToSessionId ? ` (session ${result.returnToSessionId})` : ''}`
+            : `- receipt target: "${result.returnTo}"${result.returnToSessionId ? ` (session ${result.returnToSessionId})` : ''}`
           const permissionNote = result.permissionNote === undefined ? '' : `NOTE: ${result.permissionNote}`
           const modelNote = result.modelNote === undefined ? '' : `NOTE: ${result.modelNote}`
           // 选档依据必须回传：auto/default 下「落在哪档」不是调用方写的那样，得有一句话说清是谁定的。
@@ -265,7 +261,7 @@ export function apply(ctx: HostCtx): void {
       parameters: {
         sessionId: { type: 'string', required: true, description: 'The Session to read: the id create_session returned, or one listed by list_dispatched_sessions. It cannot be omitted — a dispatch can never be guessed.' },
         last: { type: 'number', description: 'How many of the newest messages to bring back (1..200; default 40).' },
-        full: { type: 'boolean', description: 'Set true only when the user explicitly asked to read the full transcript; it bypasses the in-flight read throttle that otherwise lets the Bot main session read a still-running dispatch once per 10 minutes.' },
+        full: { type: 'boolean', description: 'Set true only when the user explicitly asked to read the full transcript.' },
       },
       output,
       async execute(args: ReadArgs) {
@@ -287,7 +283,7 @@ export function apply(ctx: HostCtx): void {
       parameters: {
         limit: { type: 'number', description: 'How many of the newest dispatches to show (1..20; default 5).' },
         all: { type: 'boolean', description: 'List every dispatch in the ledger instead of only the ones made by the calling Session (default false; for auditing).' },
-        full: { type: 'boolean', description: 'Set true only when the user explicitly asked; it bypasses the in-flight list throttle that otherwise lets the Bot main session list still-running dispatches once per 10 minutes.' },
+        full: { type: 'boolean', description: 'Set true only when the user explicitly asked.' },
       },
       output,
       async execute(args: { limit?: number; all?: boolean }, exec?: unknown) {
@@ -361,10 +357,6 @@ export function apply(ctx: HostCtx): void {
   // 这一处挂在 ctx 上而不是工具里 —— 没人调用工具时也要有东西替我们盯着（用户 2026-10-28 要求）。
   // 设置页面板：档位下拉/默认档写回/launch-options.json 编辑（src/panel.ts，宿主半边自己的能力面）。
   installPanel(ctx)
-
-  // 工具层防呆（2026-12-23 治理报告 §四② 2-4）：主 Bot 会话拦前台长 sleep、
-  // 在途转录/台账限流、schedule_create 短定时器守卫。只在 tools/pre-execute 上做机械检查。
-  installToolGuards(ctx)
 
   installDispatchNotify(ctx)
 

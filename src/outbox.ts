@@ -54,7 +54,7 @@ export type ReceiptEntry = {
   sessionId: string
   headSeq: number
   dispatcherSessionId?: string
-  dispatcherBotId?: string
+  dispatcherRef?: string
   deliveredTo?: string
   ghostDeliveredAt?: number
   returnTo?: string
@@ -94,14 +94,14 @@ export function receiptIdOf(sessionId: string, terminalKey: number): string {
 /**
  * 账落在哪：默认跟派送台账同目录 —— 台账路径已经吃掉了 `DSH_SESSION_CREATE_LEDGER` 与
  * `DSH_HOME` 两个变量，账跟着它走，测试与运维只需设一个变量就能把两样一起搬走。
- * 台账路径为空时退回 `<DSH_HOME 或 ~/.dsh>/bot/session-create/receipt-outbox.json`。
+ * 台账路径为空时退回 `<DSH_HOME 或 ~/.dsh>/worksession-create/receipt-outbox.json`。
  */
 export function defaultOutboxPath(env: Record<string, string | undefined>, home: string, ledgerPath: string): string {
   const override = (env[RECEIPT_OUTBOX_ENV] ?? '').trim()
   if (override !== '') return override
   if (ledgerPath !== '') return join(dirname(ledgerPath), RECEIPT_OUTBOX_FILE)
   const dshHome = (env.DSH_HOME ?? '').trim() === '' ? join(home, '.dsh') : env.DSH_HOME
-  return join(dshHome as string, 'bot', 'session-create', RECEIPT_OUTBOX_FILE)
+  return join(dshHome as string, 'worksession-create', RECEIPT_OUTBOX_FILE)
 }
 
 function isReceiptEntry(value: unknown): value is ReceiptEntry {
@@ -234,7 +234,7 @@ export type ReceiptClosePatch = {
   closedAt: number
   deliveredAt?: number
   abandonedReason?: ReceiptAbandonReason
-} & Partial<Pick<ReceiptEntry, 'deliveredTo' | 'ghostDeliveredAt' | 'dispatcherBotId'>>
+} & Partial<Pick<ReceiptEntry, 'deliveredTo' | 'ghostDeliveredAt' | 'dispatcherRef'>>
 
 export function closeEntry(
   entries: ReceiptEntry[],

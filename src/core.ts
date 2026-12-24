@@ -1,6 +1,6 @@
 // 核心逻辑：与宿主 ctx 解耦，用假 ctx 可直接单测（test/core.test.ts / test/read.test.ts）。
 // 两条贯穿全文件的判断（2026-10-26 用户定，口径原文见本仓 README 与 CHANGELOG）：
-//   ① 位置不成立 → 不建会话、显式报错（fail-closed），不继承 ds-bot 的「悄悄换到团队工作区」回落。
+//   ① 位置不成立 → 不建会话、显式报错（fail-closed），不做静默换位回落。
 //   ② 派送时把会话 ID 写进台账；事后用同一个 ID 读回该会话的转写（用户 2026-10-26 要求）。
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
@@ -33,6 +33,29 @@ import {
   missingSurfaces,
   parseRequired,
 } from './preset-surface'
+
+/** 适配层提供的身份服务名；核心只在调用时惰性取用（取不到就走通用行为）。 */
+export const WORKSESSION_IDENTITY_SERVICE = 'worksession-identity'
+
+/** 回执投递目标（通用核心视角：只关心投给哪个会话、是否权威；Bot 身份由适配层填）。 */
+export type ReceiptTarget = {
+  sessionId: string
+  botId?: string
+  botName?: string
+  botKnown: boolean
+  authoritative: boolean
+  source: 'bot-id' | 'current-session' | 'segments' | 'legacy'
+}
+
+/**
+ * 身份服务接口：由适配层实现，核心惰性取用（`ctx.get('worksession-identity')`）。
+ * 三个方法都永不抛；解析不出返回 undefined。核心不 import 适配层，只依赖这个形状。
+ */
+export type WorksessionIdentity = {
+  resolveReturnTarget(ref: string): { sessionId: string; botId?: string; botName?: string } | undefined
+  resolveDispatchingBot(sessionId: string): { botId: string; botName: string } | undefined
+  resolveReceiptTarget(record: DispatchRecord): ReceiptTarget
+}
 
 export const PROMPT_TIMEOUT_MS = 30_000
 // 读历史是一次本地分页查询，比投递更快，给 20 秒足够。
@@ -86,9 +109,9 @@ export type HostCtx = {
   // 硬 inject 会在宿主缺该服务时让整棵插件树加载失败，preflight 的可读报错就永远不会执行。
   // 依据：dsh-prime-memory/dist/workspace.js:15-17 的注释；两个第三方先例同样只用 ctx.get 取这些服务。
   get?: (name: string) => unknown
-  // 宿主事件面（cordis Context.on）。完成回执的监听点：ds-bot 的三处生产用法都是
+  // 宿主事件面（cordis Context.on）。完成回执的监听点：宿主的生产用法都是
   // `ctx.on('session/event', (session, event) => …)`（resume.js:179、turns.js:366）。
-  // 这个事件面是**全宿主**的 —— 插件没有 ds-bot 那道 rt.isBotSession 过滤，守门改由台账承担，
+  // 这个事件面是**全宿主**的 —— 插件没有平台侧的会话范围过滤，守门改由台账承担，
   // 见 installDispatchNotify 与 createDispatchNotifier 里的白名单那一段。
   on?: (name: string, handler: (session: unknown, event: unknown) => void) => void
   tools?: { register?: (tool: unknown) => void }
@@ -98,10 +121,10 @@ export type HostCtx = {
     resolveAgent?: (sessionId: string) => Promise<ResolvedAgent>
     // 钉死派出去会话的模型用：宿主 create 不转传 model，新会话会落到「全局默认模型」，
     // 全局默认一度被切成按量付费的 deepseek-account/deepseek-flash，于是派出去的会话替用户烧额度。
-    // 用 selectModel 显式钉死到派活人（bot）实际用的模型；它同时会把「全局默认」也写成这个值
-    // （本机 bot 用的就是免费池，副作用是把全局默认稳在免费池，不引入付费风险）。
+    // 用 selectModel 显式钉死到派活会话实际用的模型；它同时会把「全局默认」也写成这个值
+    // （本机默认就是免费池，副作用是把全局默认稳在免费池，不引入付费风险）。
     selectModel?: (request: { sessionId: string; provider: string; model: string; reasoningEffort?: string }) => Promise<unknown>
-    // 读回通道：ds-bot 0.2.2 有两处生产调用（parts.js:1287、chat-index.js:58），
+    // 读回通道：宿主 0.2.2 有两处生产调用（parts.js:1287、chat-index.js:58），
     // 且都是不带可选链的直接调用 —— 本宿主里它存在。本插件仍按未验处理，缺了就报错。
     page?: (options: Record<string, unknown>, signal?: AbortSignal) => Promise<SessionPage | undefined>
   }
@@ -113,8 +136,8 @@ export type HostCtx = {
     archiveSession?: (sessionId: string, options?: { stopActivity?: boolean }) => Promise<unknown>
   }
   // 会话选项（2026-10-27 加）：两样都走宿主自己的写通道，本插件不自己拼状态。
-  // preset 走 `create({ agentPreset })` —— ds-bot 0.2.2 就是这么开的会话
-  // （`ds-bot/src/host/roster.js:87` `create({ ...place, ...await botPreset() })`，
+  // preset 走 `create({ agentPreset })` —— 宿主就是这么开的会话
+  // （`host/roster.js:87` `create({ ...place, ...await botPreset() })`，
   // `:70-75` 的 botPreset 返回 `{ agentPreset: 'standard' }`），实测落盘可见会话 header 里的
   // `"agentPreset":"standard"`（宿主会话日志 zstd 逐帧解开后的首行）。
   // 不走 agentPresets.select：那个方法对「已开跑」的会话硬锁（agent-preset/locked），
@@ -290,7 +313,6 @@ export type CreateSessionOptions = {
   signal?: AbortSignal
   ledger?: string
   dispatcherSessionId?: string
-  botStatePath?: string
   env?: Record<string, string | undefined>
   home?: string
 }
@@ -609,7 +631,7 @@ export async function resolvePreset(ctx: HostCtx, preset: string): Promise<strin
     throw new SessionCreateError('preset-unknown', `no agent preset "${preset}" on this harness (available: ${available}). No Session was made.`)
   }
   if (found.broken !== undefined) {
-    // ds-bot 也是这么判的（roster.js:73 `preset.broken === undefined`）——坏预设造出来的会话
+    // 宿主也是这么判的（roster.js:73 `preset.broken === undefined`）——坏预设造出来的会话
     // 是「工具跑不起来」，比直接失败更难排查。
     const available = ids.length === 0 ? '(the harness reported none)' : ids.join(', ')
     throw new SessionCreateError('preset-broken', `the agent preset "${preset}" is broken on this harness (${shortOf(found.broken)}); available: ${available}. No Session was made.`)
@@ -859,6 +881,7 @@ async function recordFailedDispatch(
     presetOverriddenFrom?: string
     team_mode?: boolean
     dispatcherSessionId?: string
+    dispatcherRef?: string
     returnTo?: string
   },
 ): Promise<string | undefined> {
@@ -874,6 +897,7 @@ async function recordFailedDispatch(
       ...(record.presetOverriddenFrom === undefined ? {} : { presetOverriddenFrom: record.presetOverriddenFrom }),
       ...(record.team_mode === undefined ? {} : { team_mode: record.team_mode }),
       ...(record.dispatcherSessionId === undefined ? {} : { dispatcherSessionId: record.dispatcherSessionId }),
+      ...(record.dispatcherRef === undefined ? {} : { dispatcherRef: record.dispatcherRef }),
       ...(record.returnTo === undefined ? {} : { returnTo: record.returnTo }),
       failed: record.failure,
     })
@@ -883,7 +907,7 @@ async function recordFailedDispatch(
   }
 }
 
-// 派出去会话的模型：**与派活的那个 Bot 一致**，取它自己会话正在用的模型（requestHeader().config）。
+// 派出去会话的模型：**与派活的那个会话一致**，取它自己会话正在用的模型（requestHeader().config）。
 // 不取全局默认：宿主 create 只转传 sessionId/cwd/agentPreset/reusable，**不转传 model**
 // （dsh-api-session-controller/lib 的 create → agents.createSession），不钉就落到
 // 「全局默认模型」——2026-11-01 它一度是按量付费的 deepseek-account/deepseek-flash，
@@ -932,22 +956,26 @@ export async function createSessionIn(
   opts: CreateSessionOptions = {},
 ): Promise<CreateResult> {
   let targetDispatcherSessionId = opts.dispatcherSessionId
-  let returnToBot: string | undefined
+  let returnToRef: string | undefined
   let returnToSessionId: string | undefined
   if (args.return_to !== undefined && args.return_to.trim() !== '') {
-    const resolved = await resolveReturnTo(args.return_to, {
-      botStatePath: opts.botStatePath,
-      env: opts.env,
-      home: opts.home,
-    })
+    const raw = args.return_to.trim()
+    const identity = identityOfCtx(ctx)
+    const resolved = identity !== undefined ? identity.resolveReturnTarget(raw) : resolveReturnTargetLiteral(raw)
+    if (resolved === undefined) {
+      // 有适配层但整体解析不出：与无适配层那句逐字区分，便于排障。
+      throw new SessionCreateError(
+        'unknown-return-target',
+        `unknown return_to target "${raw}": not a Bot id/name/alias in state.json, and not a "session-…" id.`,
+      )
+    }
     targetDispatcherSessionId = resolved.sessionId
-    returnToBot = resolved.botName ?? args.return_to.trim()
+    returnToRef = resolved.botName ?? raw
     returnToSessionId = resolved.sessionId
   }
-  const dispatcherBot = targetDispatcherSessionId === undefined
+  const dispatcherRef = targetDispatcherSessionId === undefined
     ? undefined
-    : await resolveBotOfSession(targetDispatcherSessionId, { botStatePath: opts.botStatePath, env: opts.env, home: opts.home })
-  const dispatcherBotId = dispatcherBot?.botId
+    : identityOfCtx(ctx)?.resolveDispatchingBot(targetDispatcherSessionId)?.botId
   const missing = preflight(ctx)
   if (missing.length > 0) {
     throw new SessionCreateError('host-missing', `this harness is missing ${missing.join(', ')}; no Session was made.`)
@@ -1029,7 +1057,7 @@ export async function createSessionIn(
   }
   const { placement, text } = await resolvePlacement(ctx, placementFolder, placementWorkspace)
 
-  // 模型必须在**建会话之前**定下来：显式给的用显式值，否则用派活那个 Bot 正在用的模型。
+  // 模型必须在**建会话之前**定下来：显式给的用显式值，否则用派活那个会话正在用的模型。
   // 两者都没有就整单不建——宁可失败，也不留一条会落到宿主全局默认模型上的会话
   //（那正是 2026-11-01 烧钱的那条路）。这两条取值里没有任何写死的模型名。
   const explicit = options.model === undefined ? undefined : parseModelRef(options.model)
@@ -1053,12 +1081,12 @@ export async function createSessionIn(
   }
 
   // effort 只有模型被钉死时才有意义：selectModel 是唯一能把 effort 落到会话上的入口。
-  // 没给显式/config effort 时，从派活 Bot 的 requestHeader 读同一个来源（dispatcherModelRef）。
-  const dispatcherRef =
+  // 没给显式/config effort 时，从派活会话的 requestHeader 读同一个来源（dispatcherModelRef）。
+  const dispatcherModel =
     explicit !== undefined && options.effort === undefined
       ? await dispatcherModelRef(controller, targetDispatcherSessionId)
       : undefined
-  const resolvedEffort = options.effort ?? dispatcherRef?.reasoningEffort
+  const resolvedEffort = options.effort ?? dispatcherModel?.reasoningEffort
 
   // 模型处理：显式指定则按显式值调用 selectModel 钉死；未显式指定则跟随 DSH 宿主默认（客户端 GUI 顶部所选）
   let model: string | undefined
@@ -1110,8 +1138,8 @@ export async function createSessionIn(
         ...(options.permission === undefined ? {} : { permission: options.permission }),
         ...(options.presetOverriddenFrom === undefined ? {} : { presetOverriddenFrom: options.presetOverriddenFrom }),
         ...(targetDispatcherSessionId === undefined ? {} : { dispatcherSessionId: targetDispatcherSessionId }),
-        ...(dispatcherBotId === undefined ? {} : { dispatcherBotId }),
-        ...(returnToBot === undefined ? {} : { returnTo: returnToBot }),
+        ...(dispatcherRef === undefined ? {} : { dispatcherRef }),
+        ...(returnToRef === undefined ? {} : { returnTo: returnToRef }),
       })
       const note = ledgerNote === undefined
         ? ` It was recorded in the dispatch ledger (${ledgerPath}) so it can be found later.`
@@ -1140,8 +1168,8 @@ export async function createSessionIn(
         ...(options.presetOverriddenFrom === undefined ? {} : { presetOverriddenFrom: options.presetOverriddenFrom }),
         team_mode: true,
         ...(targetDispatcherSessionId === undefined ? {} : { dispatcherSessionId: targetDispatcherSessionId }),
-        ...(dispatcherBotId === undefined ? {} : { dispatcherBotId }),
-        ...(returnToBot === undefined ? {} : { returnTo: returnToBot }),
+        ...(dispatcherRef === undefined ? {} : { dispatcherRef }),
+        ...(returnToRef === undefined ? {} : { returnTo: returnToRef }),
       })
       const note = ledgerNote === undefined
         ? ` It was recorded in the dispatch ledger (${ledgerPath}) so it can be found later.`
@@ -1200,8 +1228,8 @@ export async function createSessionIn(
       ...(applied.effort === undefined ? {} : { effort: applied.effort }),
       ...(applied.team_mode === undefined ? {} : { team_mode: applied.team_mode }),
       ...(targetDispatcherSessionId === undefined ? {} : { dispatcherSessionId: targetDispatcherSessionId }),
-      ...(dispatcherBotId === undefined ? {} : { dispatcherBotId }),
-      ...(returnToBot === undefined ? {} : { returnTo: returnToBot }),
+      ...(dispatcherRef === undefined ? {} : { dispatcherRef }),
+      ...(returnToRef === undefined ? {} : { returnTo: returnToRef }),
     })
   } catch (error) {
     ledgerError = error instanceof Error ? error.message : String(error)
@@ -1219,235 +1247,60 @@ export async function createSessionIn(
     ...(permissionNote === undefined ? {} : { permissionNote }),
     ...(modelNote === undefined ? {} : { modelNote }),
     ...(ledgerError === undefined ? {} : { ledgerError }),
-    ...(returnToBot === undefined ? {} : { returnTo: returnToBot }),
+    ...(returnToRef === undefined ? {} : { returnTo: returnToRef }),
     ...(returnToSessionId === undefined ? {} : { returnToSessionId }),
   }
 }
 
 // ---------------------------------------------------------------------------
-export function defaultBotStatePath(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
-  const explicit = (env.DSH_BOT_STATE_PATH ?? '').trim()
-  if (explicit !== '') return explicit
-  const root = (env.DSH_HOME ?? '').trim() || join(home, '.dsh')
-  return join(root, 'bot', 'state.json')
-}
-
-export async function resolveReturnTo(
-  target: string,
-  opts: { botStatePath?: string; env?: Record<string, string | undefined>; home?: string } = {},
-): Promise<{ sessionId: string; botName?: string; botId?: string }> {
-  const trimmed = (target ?? '').trim()
+/** 通用层：return_to 只接受显式 session id 字面；其它（Bot 名/别名）交给适配层解析。 */
+export function resolveReturnTargetLiteral(ref: string): { sessionId: string } {
+  const trimmed = (ref ?? '').trim()
   if (trimmed === '') {
     throw new SessionCreateError('invalid-return-to', 'return_to must not be empty.')
   }
-  const statePath = opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home)
-  try {
-    const raw = await readFile(statePath, 'utf8')
-    const parsed = JSON.parse(raw) as {
-      bots?: Record<string, { id?: string; name?: string; role?: string; aliases?: string[]; sessionId?: string }>
-    }
-    const bots = parsed?.bots ?? {}
-    const lower = trimmed.toLowerCase()
-    for (const [id, bot] of Object.entries(bots)) {
-      const name = bot?.name ?? ''
-      const role = bot?.role ?? ''
-      const aliases = Array.isArray(bot?.aliases) ? bot.aliases : []
-      const matches = id.toLowerCase() === lower
-        || name.toLowerCase() === lower
-        || role.toLowerCase() === lower
-        || (bot?.sessionId ?? '').toLowerCase() === lower
-        || aliases.some(a => typeof a === 'string' && a.toLowerCase() === lower)
-      if (matches) {
-        const targetSession = bot?.sessionId || bot?.id || id
-        return { sessionId: targetSession, botName: name || id, botId: id }
-      }
-    }
-  } catch {
-    // state.json cannot be read or parsed
-  }
-  if (trimmed.startsWith('session-')) {
-    return { sessionId: trimmed }
-  }
+  if (trimmed.startsWith('session-')) return { sessionId: trimmed }
   throw new SessionCreateError(
     'unknown-return-target',
-    `unknown return_to Bot or Session "${trimmed}"; could not resolve to a Bot in state.json or a valid session id.`,
+    `unknown return_to target "${trimmed}": this build resolves only explicit session ids ("session-…"). Install a worksession-identity adapter to resolve Bot names or aliases.`,
   )
 }
 
-type BotStateEntry = { id?: unknown; name?: unknown; sessionId?: unknown; segments?: unknown }
-
-type BotState = { bots: Record<string, BotStateEntry> }
-
-const BOT_STATE_SLOT = 'bot-state'
-
-/**
- * state.json 读不出来（不存在 / 坏 JSON / bots 形状不对）一律 undefined，绝不抛。
- * 走 stat 键缓存：一次进度扫描里多个派单方共用同一份读结果，文件没变时只剩一次 stat。
- * 解析失败返回 undefined 且**不装槽**——坏 JSON 不许被缓存粘住（否则修好文件也读不到新内容）。
- */
-async function readBotState(path: string): Promise<BotState | undefined> {
+/** 惰性取身份服务：每次调用现取，不拍快照（与 resolveServices 同因）。 */
+function identityOfCtx(ctx: HostCtx): WorksessionIdentity | undefined {
   try {
-    return await readThrough<BotState>(BOT_STATE_SLOT, path, raw => {
-      try {
-        const parsed = JSON.parse(raw) as { bots?: unknown }
-        const bots = parsed?.bots
-        if (typeof bots !== 'object' || bots === null || Array.isArray(bots)) return undefined
-        return { bots: bots as Record<string, BotStateEntry> }
-      } catch {
-        return undefined
-      }
-    })
+    return ctx?.get?.(WORKSESSION_IDENTITY_SERVICE) as WorksessionIdentity | undefined
   } catch {
-    // 读不出来（权限、路径是目录、盘掉线）与以前一样按「没有状态」处理，绝不抛。
     return undefined
   }
 }
 
-export type BotStateOpts = { botStatePath?: string; env?: Record<string, string | undefined>; home?: string; botState?: BotState }
-
-/** 一次读、多批用：调用方先读一次再传下去。 */
-async function loadBotState(opts: BotStateOpts): Promise<BotState | undefined> {
-  return readBotState(opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home))
-}
-
-/**
- * 此刻所有 Bot 的**主会话** id（`bots[*].sessionId`）。
- * 用于把「主 Bot 会话」和「工作会话（create_session 派出去、不在 bots[*].sessionId 里）」分开：
- * 前台长 sleep 拦截、在途转录限流、schedule 守卫只对前者生效（2026-12-23 治理报告 §四②）。
- * state 读不出来就返回空集合 —— 判不出主会话时一律不拦（fail-open，不误伤工作会话）。
- */
-export async function mainBotSessionIds(opts: BotStateOpts = {}): Promise<Set<string>> {
-  const ids = new Set<string>()
-  const state = await loadBotState(opts)
-  if (state === undefined) return ids
-  for (const bot of Object.values(state.bots)) {
-    const sessionId = currentSessionOf(bot)
-    if (sessionId !== '') ids.add(sessionId)
-  }
-  return ids
-}
-
-/** 这个会话 id 是不是某个 Bot 此刻的主会话。判不出、读不到都按否（fail-open）。 */
-export async function isMainBotSession(sessionId: string, opts: BotStateOpts = {}): Promise<boolean> {
-  const wanted = (sessionId ?? '').trim()
-  if (wanted === '') return false
-  return (await mainBotSessionIds(opts)).has(wanted)
-}
-
 function botLabelOf(botId: string | undefined, botName: string | undefined): string {
   if (botName !== undefined && botName !== '') return botName
-  return botId ?? 'the dispatching Bot'
+  return botId ?? 'the dispatching Session'
 }
 
-function currentSessionOf(bot: BotStateEntry | undefined): string {
-  const sessionId = bot?.sessionId
-  return typeof sessionId === 'string' ? sessionId : ''
+/** 无适配层时的投递目标：只用台账里的 dispatcherSessionId，非权威、不认 Bot。 */
+export function legacyReceiptTarget(record: { dispatcherSessionId?: unknown }): ReceiptTarget {
+  const sessionId = typeof record?.dispatcherSessionId === 'string' ? record.dispatcherSessionId : ''
+  return { sessionId, botKnown: false, authoritative: false, source: 'legacy' }
 }
-
-function botNameOf(bot: BotStateEntry | undefined, fallbackId: string): string {
-  const name = bot?.name
-  return typeof name === 'string' && name !== '' ? name : fallbackId
-}
-
-/**
- * 按会话 id 反查 Bot：当前 sessionId 优先；其次 segments[] 且只有一个 Bot 命中才认。
- * 反查不到、state 读不出来、多个 Bot 同时命中 —— 都返回 undefined（不猜）。
- */
-export async function resolveBotOfSession(
-  sessionId: string,
-  opts: BotStateOpts = {},
-): Promise<{ botId: string; botName: string; sessionId: string; matchedBy: 'current' | 'segments' } | undefined> {
-  const wanted = (sessionId ?? '').trim()
-  if (wanted === '') return undefined
-  const state = opts.botState ?? (await readBotState(opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home)))
-  if (state === undefined) return undefined
-  const bots = Object.entries(state.bots).filter(([, bot]) => typeof bot === 'object' && bot !== null)
-  for (const [botId, bot] of bots) {
-    if (currentSessionOf(bot) === wanted) {
-      return { botId, botName: botNameOf(bot, botId), sessionId: wanted, matchedBy: 'current' }
-    }
-  }
-  const segmentHits: [string, BotStateEntry][] = []
-  for (const [botId, bot] of bots) {
-    const segments = Array.isArray(bot.segments) ? bot.segments : []
-    const hit = segments.some(segment => typeof segment === 'object' && segment !== null && (segment as { sessionId?: unknown }).sessionId === wanted)
-    if (hit) segmentHits.push([botId, bot])
-  }
-  if (segmentHits.length !== 1) return undefined
-  const [botId, bot] = segmentHits[0]
-  const current = currentSessionOf(bot)
-  if (current === '') return undefined
-  return { botId, botName: botNameOf(bot, botId), sessionId: current, matchedBy: 'segments' }
-}
-
-export type DispatcherTarget = {
-  /** 投递目标：Bot 此刻的会话 id，或台账里的旧 id。 */
-  sessionId: string
-  botId?: string
-  botName?: string
-  /** 这一单是否归属某个 Bot —— 决定结清是否受权威条件约束。 */
-  botKnown: boolean
-  /** 目标 id 是否恰等于该 Bot 此刻的 sessionId。 */
-  authoritative: boolean
-  source: 'bot-id' | 'current-session' | 'segments' | 'legacy'
-}
-
-/**
- * 台账行 / 账条目 → 投递目标。四层依次降级，每层失败都往下走、不抛：
- * ① 派单期记下的 dispatcherBotId → 该 Bot 此刻的 sessionId；
- * ② 反查「bots[*].sessionId 等于台账 id」；
- * ③ 反查 bots[*].segments[].sessionId（唯一命中才认）；
- * ④ 都不命中 → 台账 id（今天的行为）。
- */
-export async function resolveDispatcherTarget(
-  record: { dispatcherSessionId?: unknown; dispatcherBotId?: unknown },
-  opts: BotStateOpts = {},
-): Promise<DispatcherTarget> {
-  const ledgerId = typeof record?.dispatcherSessionId === 'string' ? record.dispatcherSessionId : ''
-  const recordedBotId = typeof record?.dispatcherBotId === 'string' ? record.dispatcherBotId : ''
-  if (recordedBotId !== '') {
-    const state = opts.botState ?? (await readBotState(opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home)))
-    const bot = state?.bots[recordedBotId]
-    const current = currentSessionOf(bot)
-    if (bot !== undefined && typeof bot === 'object' && current !== '') {
-      return { sessionId: current, botId: recordedBotId, botName: botNameOf(bot, recordedBotId), botKnown: true, authoritative: true, source: 'bot-id' }
-    }
-    // Bot 已不存在、或此刻没有会话：botKnown 由派单期记下的身份决定，不由本次读盘成败决定。
-    return { sessionId: ledgerId, botId: recordedBotId, botKnown: true, authoritative: false, source: 'bot-id' }
-  }
-  if (ledgerId === '') return { sessionId: '', botKnown: false, authoritative: false, source: 'legacy' }
-  const bySession = await resolveBotOfSession(ledgerId, opts)
-  if (bySession === undefined) return { sessionId: ledgerId, botKnown: false, authoritative: false, source: 'legacy' }
-  return {
-    sessionId: bySession.sessionId,
-    botId: bySession.botId,
-    botName: bySession.botName,
-    botKnown: true,
-    authoritative: true,
-    source: bySession.matchedBy === 'current' ? 'current-session' : 'segments',
-  }
-}
-
 export const LEDGER_FILE = 'dispatched-sessions.jsonl'
 
-// 本插件自己的数据目录：`$DSH_HOME/bot/session-create`（DSH_HOME 缺省 ~/.dsh）。
-// 为什么放在 `bot/` 下（用户 2026-10-26 定）：「Bot 派活 → 工作区会话 → 把结果取回来」这条交接
-// 记录属于 DS Bot 自己的账，不该与 DS Bot 平级另立一处。DS Bot 自己的 home 就是 `<DSH_HOME>/bot`
-// ——`ds-bot/index.js:57` 逐字 `const home = config.home ?? join(dshHome, 'bot')`，本插件跟随同一规则。
+// 本插件自己的数据目录：`$DSH_HOME/worksession-create`（DSH_HOME 缺省 ~/.dsh）。
 // **路径一律在这里按运行时算**（2026-11-02 用户定）：本仓任何文件里都不许出现盘符写死的路径、
 // 用户名或本机目录名；要换个落点就加一个 env 覆盖。守卫用例见 test/autoresume.test.ts。
-export function sessionCreateDir(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
+export function worksessionCreateDir(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
   const root = (env.DSH_HOME ?? '').trim() || join(home, '.dsh')
-  return join(root, 'bot', 'session-create')
+  return join(root, 'worksession-create')
 }
 
 // 台账落点：`<数据目录>/dispatched-sessions.jsonl`。
-// 例外：若 ds-bot 的 home 被它自己的 profile 配置（`config.home`）改到别处，须用
-// DSH_SESSION_CREATE_LEDGER 手动对齐——本插件读不到 ds-bot 的配置。
+// 例外：可用 DSH_SESSION_CREATE_LEDGER 手动指到别处（本插件不读宿主自己的配置）。
 export function defaultLedgerPath(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
   const explicit = (env.DSH_SESSION_CREATE_LEDGER ?? '').trim()
   if (explicit !== '') return explicit
-  return join(sessionCreateDir(env, home), LEDGER_FILE)
+  return join(worksessionCreateDir(env, home), LEDGER_FILE)
 }
 
 export type DispatchRecord = {
@@ -1464,7 +1317,7 @@ export type DispatchRecord = {
   deadlineMinutes?: number
   failed?: string
   dispatcherSessionId?: string
-  dispatcherBotId?: string
+  dispatcherRef?: string
   returnTo?: string
   lastReadSeq?: number
   lastReadAt?: number
@@ -1574,7 +1427,7 @@ function armLedgerTick(ledgerPath: string): void {
   const handle = setTimeout(() => {
     ledgerTicks.delete(ledgerPath)
     void runLedgerMaintenance(ledgerPath).catch((error: unknown) => {
-      console.warn(`[dsbot-session-create] the ledger maintenance tick for ${ledgerPath} failed (${reasonOf(error)}).`)
+      console.warn(`[dsh-worksession-create] the ledger maintenance tick for ${ledgerPath} failed (${reasonOf(error)}).`)
     })
   }, markFlushMs())
   unrefTimer(handle)
@@ -1602,7 +1455,7 @@ async function flushMarksLocked(ledgerPath: string): Promise<void> {
   try {
     await appendFile(ledgerPath, text, 'utf8')
   } catch (error) {
-    console.warn(`[dsbot-session-create] ${queue.size} ledger mark(s) could not be written to ${ledgerPath} (${reasonOf(error)}); they stay queued for the next flush.`)
+    console.warn(`[dsh-worksession-create] ${queue.size} ledger mark(s) could not be written to ${ledgerPath} (${reasonOf(error)}); they stay queued for the next flush.`)
     armLedgerTick(ledgerPath)
     return
   }
@@ -1626,7 +1479,7 @@ async function trimLedgerOnTick(ledgerPath: string): Promise<void> {
     await withLedgerLock(ledgerPath, () => trimLedgerLocked(ledgerPath))
   } catch (error) {
     // 修剪是维护动作：读不出来、写不进去都如实放过，派送主链路照常（与旧 appendDispatch 里的 try/catch 同口径）。
-    console.warn(`[dsbot-session-create] the dispatch ledger ${ledgerPath} could not be trimmed (${reasonOf(error)}).`)
+    console.warn(`[dsh-worksession-create] the dispatch ledger ${ledgerPath} could not be trimmed (${reasonOf(error)}).`)
   }
 }
 
@@ -1805,7 +1658,7 @@ async function trimLedgerLocked(
     try {
       await mutateOutbox(outboxPath, entries => closed.reduce(settle, entries), closedAt)
     } catch (error) {
-      console.warn(`[dsbot-session-create] ${closed.length} record-gone receipt(s) for trimmed ledger rows could not be written to the receipt outbox (${reasonOf(error)}).`)
+      console.warn(`[dsh-worksession-create] ${closed.length} record-gone receipt(s) for trimmed ledger rows could not be written to the receipt outbox (${reasonOf(error)}).`)
     }
   }
   return { outcome: 'trimmed', sessions: keptRecords.length }
@@ -1870,7 +1723,7 @@ export type RenderedTranscript = {
 
 type AnyEvent = { type?: string; seq?: number; time?: number; data?: Record<string, unknown> }
 
-// 只取 text 块，丢掉 reasoning / tool-call —— 与 ds-bot 的 textOf（src/host/text.js:14）同口径。
+// 只取 text 块，丢掉 reasoning / tool-call —— 与宿主的 textOf（src/host/text.js:14）同口径。
 function blockText(content: unknown): string {
   if (!Array.isArray(content)) return ''
   return content
@@ -1988,7 +1841,7 @@ export async function readSessionIn(
   }
   const seq = Number(resolved.agent.session.seq)
   if (!Number.isFinite(seq)) {
-    // 拿不到 seq 就不知道读到哪里截止（ds-bot 同样用 seq-1 当 throughSeq，parts.js:1289）。
+    // 拿不到 seq 就不知道读到哪里截止（宿主同样用 seq-1 当 throughSeq，parts.js:1289）。
     throw new SessionCreateError('session-no-seq', `the harness gave no sequence number for Session "${sessionId}"; nothing was read.`)
   }
 
@@ -2008,7 +1861,7 @@ export async function readSessionIn(
   }
 
   const rendered = renderTranscript((page.records ?? []).map(record => record?.event))
-  // 会话的「头」是 seq-1：seq 是下一个待分配号（ds-bot 用 seq-1 当 throughSeq，同前）。
+  // 会话的「头」是 seq-1：seq 是下一个待分配号（宿主用 seq-1 当 throughSeq，同前）。
   const headSeq = Math.max(seq - 1, rendered.headSeq)
   const newEvents = fromLedger?.lastReadSeq === undefined ? undefined : Math.max(0, headSeq - fromLedger.lastReadSeq)
   // 宿主直给的状态优先于「看事件推到哪」：前者是宿主的登记，后者是推断（且翻页会把早期事件截掉）。
@@ -2053,7 +1906,7 @@ export async function readSessionIn(
 //   `if (request.action.kind === "steer" && (target !== "next-turn" || agent.status !== "running")) throw new RemoteError("session/steer-unavailable", …)`
 // 说明 steer 只对**还在跑**的会话成立——正是本函数下面那条 idle 拒投判据的理由。
 // 另两处生产先例：①本插件 createSessionIn 用同一条通道投新会话的第一条（mode:'queue'，新会话还没跑）；
-// ②ds-bot 0.2.3 `src/host/channel.js:422` 的 'send' 分支对**已存在**的 Bot 会话调的也是同一个方法。
+// ②宿主 0.2.3 `src/host/channel.js:422` 的 'send' 分支对**已存在**的会话调的也是同一个方法。
 // 所以这里不新造旁路，只把这条现成通道开成一个工具。
 // ---------------------------------------------------------------------------
 
@@ -2387,7 +2240,7 @@ export function suggestDeadlineSeconds(records: DispatchRecord[], window = 30): 
   return Math.ceil(p95 * 1.2) * 60
 }
 
-/** 事件面上的会话对象：ds-bot 的三处同形监听都只取 `session?.id`。 */
+/** 事件面上的会话对象：宿主的同形监听都只取 `session?.id`。 */
 export type NotifySession = { id?: unknown }
 export type NotifyEvent = { type?: unknown; data?: { turn?: unknown; reason?: { kind?: unknown } } }
 
@@ -2403,7 +2256,8 @@ export type NotifierDeps = {
   log?: (line: string) => void
   env?: Record<string, string | undefined>
   home?: string
-  botStatePath?: string
+  /** 身份解析（回执投给谁）：由适配层提供；缺省走通用回退。 */
+  identityOf?: () => WorksessionIdentity | undefined
   /** 回执待办账的落点，缺省按 `defaultOutboxPath` 从台账目录算（见 `src/outbox.ts`）。 */
   outboxPath?: string
 
@@ -2434,7 +2288,7 @@ export type DispatchNotifier = {
 }
 
 /**
- * 从工具执行上下文里取派活人的会话 id。ds-bot 的形状是 `exec.agent.session.id`；
+ * 从工具执行上下文里取派活人的会话 id。宿主的形状是 `exec.agent.session.id`；
  * 取不到就不记 —— 这不是失败，直接调 core 或老宿主本来就没有这个上下文。
  */
 export function dispatcherSessionOf(exec: unknown): string | undefined {
@@ -2535,7 +2389,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
   const now = deps.now ?? (() => Date.now())
   const setTimer = deps.setTimer ?? ((fn: () => void | Promise<void>, ms: number) => setTimeout(() => { void fn() }, ms))
   const clearTimer = deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>))
-  const log = deps.log ?? ((line: string) => console.warn(`[dsbot-session-create] ${line}`))
+  const log = deps.log ?? ((line: string) => console.warn(`[dsh-worksession-create] ${line}`))
 
   // 回执待办账：宿主重启后仍然知道欠谁一条回执（`src/outbox.ts`）。读写全程 fail-open ——
   // 盘上出问题只出一行声，进程内的回执照旧投；不许因为记账失败把回执本身也拦下。
@@ -2543,7 +2397,6 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
   const outboxOff = ((deps.env ?? process.env)[RECEIPT_OUTBOX_DISABLE_ENV] ?? '').trim() === '1'
   const backoff = deps.backoffMs ?? RECEIPT_BACKOFF_MS
   const maxAttempts = deps.maxAttempts ?? RECEIPT_MAX_ATTEMPTS
-  const botStateOpts = { botStatePath: deps.botStatePath, env: deps.env, home: deps.home }
 
 
   const pending = new Map<string, PendingQuiet>()
@@ -2764,7 +2617,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
       await closeReceiptOfTurn(sessionId, endTime, { status: 'delivered', closedAt: now(), deliveredAt: record.notifiedAt })
       return 'closed'
     }
-    const dispatching = await resolveDispatcherTarget(record, botStateOpts)
+    const dispatching = deps.identityOf?.()?.resolveReceiptTarget(record) ?? legacyReceiptTarget(record)
     let dispatcher = dispatching.sessionId
     let authoritative = dispatching.authoritative
     let botId = dispatching.botId
@@ -2854,12 +2707,13 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
     }
     // 派活方会话已销毁（被关掉/归档）：没地方投，跳过 —— 这不是错误。
     let target = await resolveQuietly(controller, dispatcher)
-    if ((target === undefined || target.error !== undefined || target.agent === undefined) && record.returnTo) {
+    const identity = deps.identityOf?.()
+    if ((target === undefined || target.error !== undefined || target.agent === undefined) && record.returnTo && identity !== undefined) {
       try {
-        const reResolved = await resolveReturnTo(record.returnTo, { botStatePath: deps.botStatePath, env: deps.env, home: deps.home })
-        if (reResolved.sessionId && reResolved.sessionId !== dispatcher) {
+        const reResolved = identity.resolveReturnTarget(record.returnTo)
+        if (reResolved !== undefined && reResolved.sessionId && reResolved.sessionId !== dispatcher) {
           dispatcher = reResolved.sessionId
-          // returnTo 解析出的就是 Bot 此刻的会话（D8）⇒ 按权威处理。
+          // returnTo 解析出的就是该会话此刻的当前会话（D8）⇒ 按权威处理。
           authoritative = true
           if (reResolved.botId !== undefined) botId = reResolved.botId
           target = await resolveQuietly(controller, dispatcher)
@@ -2921,7 +2775,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
                       ...entry,
                       deliveredTo: dispatcher,
                       ghostDeliveredAt: now(),
-                      ...(botId === undefined ? {} : { dispatcherBotId: botId }),
+                      ...(botId === undefined ? {} : { dispatcherRef: botId }),
                     }
                   : entry,
               ),
@@ -2957,7 +2811,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
       }
     }
     if (dispatcher !== record.dispatcherSessionId) {
-      log(`the receipt for ${sessionId} was re-addressed from ${record.dispatcherSessionId} to ${dispatcher} (Bot ${botLabelOf(botId, dispatching.botName)} rotated its Session).`)
+      log(`the receipt for ${sessionId} was re-addressed from ${record.dispatcherSessionId} to ${dispatcher} (${botLabelOf(botId, dispatching.botName)} rotated its Session).`)
     }
     log(`receipt for ${sessionId} delivered to the dispatching Session ${dispatcher}.`)
     // 只收这一张：收口点都走 closeReceiptOfTurn，同会话里后来的 pending 账不会被连带标成 delivered。
@@ -2966,7 +2820,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
       closedAt: now(),
       deliveredAt: endTime,
       deliveredTo: dispatcher,
-      ...(botId === undefined ? {} : { dispatcherBotId: botId }),
+      ...(botId === undefined ? {} : { dispatcherRef: botId }),
     })
     if (isEnding) endingSent.add(receiptId)
     return 'delivered'
@@ -3054,7 +2908,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
       sessionId,
       headSeq: reply.seq,
       dispatcherSessionId: dispatcher,
-      ...(record.dispatcherBotId === undefined ? {} : { dispatcherBotId: record.dispatcherBotId }),
+      ...(record.dispatcherRef === undefined ? {} : { dispatcherRef: record.dispatcherRef }),
       ...(record.returnTo === undefined ? {} : { returnTo: record.returnTo }),
       mark,
       ...(turn === undefined ? {} : { turn }),
@@ -3103,7 +2957,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
       // 没有终态消息可指，headSeq 放收口时刻（与 receiptId 保持唯一）。
       headSeq: endTime,
       dispatcherSessionId: dispatcher,
-      ...(record.dispatcherBotId === undefined ? {} : { dispatcherBotId: record.dispatcherBotId }),
+      ...(record.dispatcherRef === undefined ? {} : { dispatcherRef: record.dispatcherRef }),
       ...(record.returnTo === undefined ? {} : { returnTo: record.returnTo }),
       mark: '',
       ...(turn === undefined ? {} : { turn }),
@@ -3239,14 +3093,14 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
   }
 
   async function handle(session: NotifySession | undefined, event: NotifyEvent | undefined): Promise<void> {
-    // 形状照抄 ds-bot 的同形监听（resume.js:179-185、turns.js:366-373）：先认 id，再认事件。
+    // 形状照抄宿主的同形监听（resume.js:179-185、turns.js:366-373）：先认 id，再认事件。
     const sessionId = typeof session?.id === 'string' ? session.id : undefined
     if (sessionId === undefined || sessionId === '') return
     const type = event?.type
     if (type !== 'turn/start' && type !== 'turn/end') return
-    // 白名单（必须）：这个事件面是全宿主的。ds-bot 有一道
+    // 白名单（必须）：这个事件面是全宿主的。平台侧有一道
     // `if (!rt.isBotSession(id) && !rt.roomOf(id)) return`（turns.js:369）的守门，
-    // 本插件拿不到、也不该依赖 ds-bot 的私有运行时 rt —— 同一道门由台账承担：
+    // 本插件拿不到、也不该依赖宿主的私有运行时 rt —— 同一道门由台账承担：
     // 台账里只有本插件亲手 create 出来的工作区/文件夹会话，Bot 聊天会话与群会话从不入账。
     const record = await recordOf(sessionId)
     if (record === undefined) return
@@ -3329,14 +3183,18 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
  */
 export function installDispatchNotify(
   ctx: HostCtx,
-  opts: Pick<NotifierDeps, 'quietMs' | 'ledger' | 'botStatePath'> = {},
+  opts: Pick<NotifierDeps, 'quietMs' | 'ledger'> = {},
 ): DispatchNotifier | undefined {
   const on = ctx?.on
   if (typeof on !== 'function') {
-    console.warn('[dsbot-session-create] this harness context has no `on`, so a Session that finishes cannot report back by itself; read_session_transcript still works.')
+    console.warn('[dsh-worksession-create] this harness context has no `on`, so a Session that finishes cannot report back by itself; read_session_transcript still works.')
     return undefined
   }
-  const notifier = createDispatchNotifier({ ...opts, controllerOf: () => resolveServices(ctx).sessionController })
+  const notifier = createDispatchNotifier({
+    ...opts,
+    controllerOf: () => resolveServices(ctx).sessionController,
+    identityOf: () => ctx.get?.(WORKSESSION_IDENTITY_SERVICE) as WorksessionIdentity | undefined,
+  })
   on.call(ctx, 'session/event', (session: unknown, event: unknown) => {
     void notifier.onEvent(session as NotifySession, event as NotifyEvent)
   })

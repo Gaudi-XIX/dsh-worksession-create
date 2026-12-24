@@ -41,7 +41,7 @@ describe('launch-options.json 本地启动配置', () => {
     expect(text.split('\n').filter(line => line.trimStart().startsWith('//')).length).toBeGreaterThan(3)
   })
 
-  test('env 覆盖路径生效；不写 env 时按 sessionCreateDir 落点', async () => {
+  test('env 覆盖路径生效；不写 env 时按 worksessionCreateDir 落点', async () => {
     const dir = await mkdtemp(join(caseRoot, 'override-'))
     const overridePath = join(dir, 'override.json')
     const home = join(dir, 'home')
@@ -49,7 +49,7 @@ describe('launch-options.json 本地启动配置', () => {
     expect(loadLaunchConfig({ env: {}, home, log: () => {} })).toEqual(DEFAULT_LAUNCH_CONFIG)
     const [fromOverride, fromDefault] = await Promise.all([
       readFile(overridePath, 'utf8'),
-      readFile(join(home, '.dsh', 'bot', 'session-create', LAUNCH_OPTIONS_FILE), 'utf8'),
+      readFile(join(home, '.dsh', 'worksession-create', LAUNCH_OPTIONS_FILE), 'utf8'),
     ])
     expect(fromOverride).toContain('"team_mode": false')
     expect(fromDefault).toContain('"permission": "danger-full-access"')

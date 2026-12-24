@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { TEST_TIMEOUT_MS, uniqueTmpRoot } from './helpers/tmp-root'
 
 setDefaultTimeout(TEST_TIMEOUT_MS)
-import { SessionCreateError, TERMINAL_MARK_INSTRUCTION, appendDispatch, createSessionIn as coreCreateSessionIn, defaultLedgerPath, findOwningWorkspace, messageSessionIn, preflight, readLedger, resolveReturnTo, resolveServices, terminalMarkOf, trimLedger, withTerminalMarkInstruction, type DispatchRecord, type HostCtx, type SessionPage, type WorkspaceEntry } from '../src/core'
+import { SessionCreateError, TERMINAL_MARK_INSTRUCTION, appendDispatch, createSessionIn as coreCreateSessionIn, defaultLedgerPath, findOwningWorkspace, messageSessionIn, preflight, readLedger, resolveReturnTargetLiteral, resolveServices, terminalMarkOf, trimLedger, withTerminalMarkInstruction, type DispatchRecord, type HostCtx, type SessionPage, type WorkspaceEntry } from '../src/core'
 import { LAUNCH_OPTIONS_ENV } from '../src/config'
 import { RECEIPT_OUTBOX_DISABLE_ENV, RECEIPT_OUTBOX_ENV, RECEIPT_OUTBOX_FILE, enqueueDeadline, readOutbox } from '../src/outbox'
 
@@ -1595,61 +1595,42 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
 })
 
 
-describe('return_to 跨 Bot 直投回执', () => {
-  const fakeState = {
-    bots: {
-      'bot-router': { id: 'bot-router', name: '路由', role: '路由', aliases: ['router', 'Chief'], sessionId: 'sess-router-act' },
-      'bot-design': { id: 'bot-design', name: '设计', role: '设计', aliases: ['design', 'Pixel'], sessionId: 'sess-design-act' },
-      'bot-repo': { id: 'bot-repo', name: '仓库', role: '仓库', aliases: ['repo', '程序'], sessionId: 'sess-repo-act' },
-    },
-  }
-
-  test('resolveReturnTo: 按中文名、英文标识、别名及直接 session id 解析', async () => {
-    const tmpDir = await mkdtemp(join(TMP_ROOT, 'ret-state-'))
-    const stateFile = join(tmpDir, 'state.json')
-    await writeFile(stateFile, JSON.stringify(fakeState), 'utf8')
-
-    // 中文名
-    const r1 = await resolveReturnTo('设计', { botStatePath: stateFile })
-    expect(r1.sessionId).toBe('sess-design-act')
-    expect(r1.botName).toBe('设计')
-
-    // 英文标准名
-    const r2 = await resolveReturnTo('design', { botStatePath: stateFile })
-    expect(r2.sessionId).toBe('sess-design-act')
-
-    // 历史代称
-    const r3 = await resolveReturnTo('Pixel', { botStatePath: stateFile })
-    expect(r3.sessionId).toBe('sess-design-act')
-
-    // 直接 session id
-    const r4 = await resolveReturnTo('session-custom-direct', { botStatePath: stateFile })
-    expect(r4.sessionId).toBe('session-custom-direct')
-
-    // 未知且不是 session- 开头 -> 报错
-    await expect(resolveReturnTo('nonexistent', { botStatePath: stateFile })).rejects.toThrow('unknown return_to Bot')
-  })
-
-  test('createSessionIn 指定 return_to 时台账记录目标 Bot 的 sessionId 并记下 returnTo 标记', async () => {
-    const tmpDir = await mkdtemp(join(TMP_ROOT, 'ret-ledger-'))
-    const stateFile = join(tmpDir, 'state.json')
+describe('return_to：通用层只接受显式 session id', () => {
+  test('return_to 传 session- 字面 → 台账把该 session 记为 dispatcherSessionId，并记 returnTo 标记', async () => {
+    const tmpDir = await mkdtemp(join(TMP_ROOT, 'ret-literal-'))
     const ledgerFile = join(tmpDir, 'dispatched.jsonl')
-    await writeFile(stateFile, JSON.stringify(fakeState), 'utf8')
-
     const { ctx } = fakeCtx({ workspaces: { 'ws-ret': { id: 'ws-ret', title: '回执工作区', path: tmpDir } } })
     const result = await createSessionIn(
       ctx,
-      { title: '测试直投设计', prompt: '抓取产物', folder: tmpDir, return_to: '设计' },
-      { ledger: ledgerFile, botStatePath: stateFile, dispatcherSessionId: 'sess-router-act' },
+      { title: '测试直投', prompt: '抓取产物', folder: tmpDir, return_to: 'session-target-1' },
+      { ledger: ledgerFile, dispatcherSessionId: 'sess-router-act', env: { [LAUNCH_OPTIONS_ENV]: AMBIENT_LAUNCH_OPTIONS, DSH_SESSION_CREATE_OUTBOX_DISABLE: '1' } },
     )
-
-    expect(result.returnTo).toBe('设计')
-    expect(result.returnToSessionId).toBe('sess-design-act')
-
+    expect(result.returnTo).toBe('session-target-1')
+    expect(result.returnToSessionId).toBe('session-target-1')
     const records = await readLedger(ledgerFile)
     expect(records).toHaveLength(1)
-    expect(records[0].dispatcherSessionId).toBe('sess-design-act')
-    expect(records[0].returnTo).toBe('设计')
+    expect(records[0].dispatcherSessionId).toBe('session-target-1')
+    expect(records[0].returnTo).toBe('session-target-1')
+  })
+
+  test('return_to 传 Bot 名 → 无适配层时报 unknown-return-target（新文案），建会话之前就失败、不读 state', async () => {
+    const tmpDir = await mkdtemp(join(TMP_ROOT, 'ret-bot-'))
+    const ledgerFile = join(tmpDir, 'dispatched.jsonl')
+    const { ctx, calls } = fakeCtx({ workspaces: { 'ws-ret': { id: 'ws-ret', path: tmpDir } } })
+    await expect(
+      createSessionIn(
+        ctx,
+        { title: 'x', prompt: 'p', folder: tmpDir, return_to: '设计' },
+        { ledger: ledgerFile, dispatcherSessionId: 'sess-router-act', env: { [LAUNCH_OPTIONS_ENV]: AMBIENT_LAUNCH_OPTIONS, DSH_SESSION_CREATE_OUTBOX_DISABLE: '1' } },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown-return-target' })
+    expect(calls.create).toEqual([])
+  })
+
+  test('resolveReturnTargetLiteral：session- 字面通过，其它与空串分别报错', () => {
+    expect(resolveReturnTargetLiteral('session-abc').sessionId).toBe('session-abc')
+    expect(() => resolveReturnTargetLiteral('设计')).toThrow(/unknown return_to target/)
+    expect(() => resolveReturnTargetLiteral('')).toThrow(/must not be empty/)
   })
 })
 

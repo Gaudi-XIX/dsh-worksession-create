@@ -26,7 +26,7 @@ import {
   type HostDefaultsSource,
   type LaunchConfig,
 } from './config'
-import { SessionCreateError, isFolder, sessionCreateDir } from './core'
+import { SessionCreateError, isFolder, worksessionCreateDir } from './core'
 
 export const PANEL_ROUTE = '/session-create/launch-options'
 
@@ -203,11 +203,11 @@ function hostDefaultsOf(host: PanelHostCtx): HostDefaultsState {
 }
 
 // 与 src/config.ts 的 configPath 同一套解析（那边是模块私有函数，本文件不改它）；
-// env 覆盖优先，否则 <sessionCreateDir>/launch-options.json。改解析口径要两边同批改。
+// env 覆盖优先，否则 <worksessionCreateDir>/launch-options.json。改解析口径要两边同批改。
 function launchOptionsPath(env: NodeJS.ProcessEnv, home: string): string {
   const override = env[LAUNCH_OPTIONS_ENV]?.trim()
   if (override) return override
-  return join(sessionCreateDir(env, home), LAUNCH_OPTIONS_FILE)
+  return join(worksessionCreateDir(env, home), LAUNCH_OPTIONS_FILE)
 }
 
 function asPlainObject(value: unknown): Record<string, unknown> | undefined {
@@ -423,7 +423,7 @@ function buildFields(
       value: current.effort,
       ...(effortOptions.length > 0 ? { options: effortOptions } : {}),
       hint: defaultEffort === ''
-        ? '空＝跟随派活 Bot；模型未钉时不生效'
+        ? '空＝跟随派活会话；模型未钉时不生效'
         : `宿主当前默认：${defaultEffort}`,
     },
     {

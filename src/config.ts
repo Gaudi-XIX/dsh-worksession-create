@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { SessionCreateError, sessionCreateDir } from './core'
+import { SessionCreateError, worksessionCreateDir } from './core'
 
 export const LAUNCH_OPTIONS_ENV = 'DSH_SESSION_CREATE_LAUNCH_OPTIONS'
 export const LAUNCH_OPTIONS_FILE = 'launch-options.json'
@@ -111,7 +111,7 @@ function renderTemplate(config: LaunchConfig): string {
 // 本文件首次生成时各字段初值取自宿主「新建会话」的当前默认参数；生成后以本文件为准，宿主默认变化不回写。
 //
 // model: 空串＝不钉模型，跟随宿主全局默认；要钉就写 "provider/model"。
-// effort: 空串＝跟随派活 Bot；模型未钉时该值不生效。
+// effort: 空串＝跟随派活会话；模型未钉时该值不生效。
 // permission: 权限档，默认 danger-full-access。
 // preset: "auto"＝宿主当前默认预设（缺省）；"default"＝不传，让宿主自己决定；也可以直接写档名
 //         （standard/cordis/…）。档名不存在、或被这一单的 required 判定缺能力，都不建会话。
@@ -209,7 +209,7 @@ function configPath(options: LoadOptions): string {
   const override = env[LAUNCH_OPTIONS_ENV]?.trim()
   if (override) return override
   const home = options.home ?? homedir()
-  return join(sessionCreateDir(env, home), LAUNCH_OPTIONS_FILE)
+  return join(worksessionCreateDir(env, home), LAUNCH_OPTIONS_FILE)
 }
 
 export function loadLaunchConfig(options: LoadOptions = {}): LaunchConfig {
@@ -255,5 +255,4 @@ export function loadLaunchConfig(options: LoadOptions = {}): LaunchConfig {
   }
   return validateLaunchConfig(parsed)
 }
-
 

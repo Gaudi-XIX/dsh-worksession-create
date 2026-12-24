@@ -62,12 +62,12 @@ afterAll(async () => {
 
 describe('回执落盘账：落点与读写', () => {
   test('落点默认跟随台账目录（测试隔离只要一个 seam）；给了 env 就以 env 为准', () => {
-    // 真实宿主：台账在 <DSH_HOME>/bot/session-create/dispatched-sessions.jsonl，账跟它同目录。
-    const beside = defaultOutboxPath({}, 'C:\\Users\\someone', 'D:\\dsh\\bot\\session-create\\dispatched-sessions.jsonl')
-    expect(beside).toBe(`D:\\dsh\\bot\\session-create\\${RECEIPT_OUTBOX_FILE}`)
+    // 真实宿主：台账在 <DSH_HOME>/worksession-create/dispatched-sessions.jsonl，账跟它同目录。
+    const beside = defaultOutboxPath({}, 'C:\\Users\\someone', 'D:\\dsh\\worksession-create\\dispatched-sessions.jsonl')
+    expect(beside).toBe(`D:\\dsh\\worksession-create\\${RECEIPT_OUTBOX_FILE}`)
     // 没有台账落点时退回与台账同一套「DSH_HOME > ~/.dsh」惯例。
     const fallback = defaultOutboxPath({ DSH_HOME: 'D:\\dsh' }, 'C:\\Users\\someone', '')
-    expect(fallback).toBe(`D:\\dsh\\bot\\session-create\\${RECEIPT_OUTBOX_FILE}`)
+    expect(fallback).toBe(`D:\\dsh\\worksession-create\\${RECEIPT_OUTBOX_FILE}`)
     // env 覆盖优先于两者。
     expect(defaultOutboxPath({ DSH_SESSION_CREATE_OUTBOX: 'D:\\other\\box.json' }, 'C:\\u', 'D:\\dsh\\x.jsonl')).toBe('D:\\other\\box.json')
   })

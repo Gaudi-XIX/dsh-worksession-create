@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { resolveServices, sessionCreateDir, type HostCtx } from './core'
+import { resolveServices, worksessionCreateDir, type HostCtx } from './core'
 
 /** 关闭开关：设成 '1' 时整段跳过（在任何文件被读取之前判断）。 */
 export const AUTORESUME_ENV_FLAG = 'DSH_AUTORESUME_DISABLE'
@@ -30,12 +30,12 @@ export const AUTORESUME_PENDING_NAME = 'restart-pending.json'
 export const AUTORESUME_ACK_NAME = 'restart-pending.ack.json'
 
 /**
- * 指针与 ack 落在哪：`DSH_AUTORESUME_STATE_DIR` > `<DSH_HOME>/bot/session-create`（DSH_HOME 缺省 `~/.dsh`）。
+ * 指针与 ack 落在哪：`DSH_AUTORESUME_STATE_DIR` > `<DSH_HOME>/worksession-create`（DSH_HOME 缺省 `~/.dsh`）。
  * 与派送台账同一目录——都是本插件自己的数据。要接到某个固定目录就设 env（谁也不用改代码）。
  */
 export function resolveAutoresumeStateDir(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
   const explicit = (env[AUTORESUME_STATE_DIR_ENV] ?? '').trim()
-  return explicit !== '' ? explicit : sessionCreateDir(env, home)
+  return explicit !== '' ? explicit : worksessionCreateDir(env, home)
 }
 
 /** 模块加载时的缺省值（运行时一律按当时的 env 现算，见 resolveAutoresumeStateDir；这三个常量只留给测试与外部引用）。 */
@@ -186,7 +186,7 @@ async function readAckedWrittenAt(ackFile: string, readText: ReadText, log: Log)
  */
 export async function runAutoResume(deps: AutoResumeDeps = {}): Promise<AutoResumeOutcome> {
   const env = deps.env ?? process.env
-  const log = deps.log ?? ((line: string) => console.warn(`[dsbot-session-create] ${line}`))
+  const log = deps.log ?? ((line: string) => console.warn(`[dsh-worksession-create] ${line}`))
   const attempts = Number.isFinite(deps.attempt) && (deps.attempt as number) >= 1 ? Math.trunc(deps.attempt as number) : 1
   // ① 关闭开关：在碰任何文件之前判断（用户判据 6）。
   if (env[AUTORESUME_ENV_FLAG] === '1') {
@@ -323,7 +323,7 @@ export type AutoResumeInstallOptions = AutoResumeDeps & {
  * 送达、已确认、没指针、没目标都被当成终态，不再重试。
  */
 export function installAutoResume(ctx: HostCtx, opts: AutoResumeInstallOptions = {}): void {
-  const log = opts.log ?? ((line: string) => console.warn(`[dsbot-session-create] ${line}`))
+  const log = opts.log ?? ((line: string) => console.warn(`[dsh-worksession-create] ${line}`))
   const env = opts.env ?? process.env
   // 关掉时连定时器都不注册（判据 6：在读取任何文件之前判断）。
   if (env[AUTORESUME_ENV_FLAG] === '1') {

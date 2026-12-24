@@ -192,10 +192,10 @@ describe('renderTranscript', () => {
 // ---------------------------------------------------------------------------
 
 describe('台账', () => {
-  test('落点约定：显式环境变量 > DSH_HOME > ~/.dsh；DSH_HOME 下跟 DS Bot 自己的 home（bot/）走', () => {
+  test('落点约定：显式环境变量 > DSH_HOME > ~/.dsh；缺省落在 DSH_HOME/worksession-create 下', () => {
     expect(defaultLedgerPath({ DSH_SESSION_CREATE_LEDGER: 'F:\\a\\l.jsonl', DSH_HOME: 'F:\\b' }, 'C:\\h')).toBe('F:\\a\\l.jsonl')
-    expect(defaultLedgerPath({ DSH_HOME: 'F:\\b' }, 'C:\\h')).toBe(join('F:\\b', 'bot', 'session-create', 'dispatched-sessions.jsonl'))
-    expect(defaultLedgerPath({}, 'C:\\h')).toBe(join('C:\\h', '.dsh', 'bot', 'session-create', 'dispatched-sessions.jsonl'))
+    expect(defaultLedgerPath({ DSH_HOME: 'F:\\b' }, 'C:\\h')).toBe(join('F:\\b', 'worksession-create', 'dispatched-sessions.jsonl'))
+    expect(defaultLedgerPath({}, 'C:\\h')).toBe(join('C:\\h', '.dsh', 'worksession-create', 'dispatched-sessions.jsonl'))
   })
 
   test('追加 → 读回；同一会话只留最后一条；坏行跳过；文件不存在返回空', async () => {
