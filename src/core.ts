@@ -1296,9 +1296,9 @@ export function worksessionCreateDir(env: Record<string, string | undefined> = p
 }
 
 // 台账落点：`<数据目录>/dispatched-sessions.jsonl`。
-// 例外：可用 DSH_SESSION_CREATE_LEDGER 手动指到别处（本插件不读宿主自己的配置）。
+// 例外：可用 DSH_WORKSESSION_CREATE_LEDGER 手动指到别处（本插件不读宿主自己的配置）。
 export function defaultLedgerPath(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
-  const explicit = (env.DSH_SESSION_CREATE_LEDGER ?? '').trim()
+  const explicit = (env.DSH_WORKSESSION_CREATE_LEDGER ?? '').trim()
   if (explicit !== '') return explicit
   return join(worksessionCreateDir(env, home), LEDGER_FILE)
 }
@@ -1403,7 +1403,7 @@ const ledgerTicks = new Map<string, ReturnType<typeof setTimeout>>()
 const ledgerBootstrapped = new Set<string>()
 
 /** 标记落盘窗口：默认 600 ms（报告口径 500 ms–2 s 的中值），env 可覆盖。 */
-export const MARK_FLUSH_ENV = 'DSH_SESSION_CREATE_MARK_FLUSH_MS'
+export const MARK_FLUSH_ENV = 'DSH_WORKSESSION_CREATE_MARK_FLUSH_MS'
 export const DEFAULT_MARK_FLUSH_MS = 600
 /** 窗口夹取区间：低于 100 ms 等于每标记一次系统调用，高于 5000 ms 硬杀丢的标记太多。 */
 export const MARK_FLUSH_MIN_MS = 100
@@ -1597,7 +1597,7 @@ async function trimLedgerLocked(
   const outboxPath = defaultOutboxPath(process.env, homedir(), ledgerPath)
   let protectedIds = new Set<string>()
   try {
-    // 回执账落点与运行时同一套解析：DSH_SESSION_CREATE_OUTBOX 覆盖时也要找到真正的账，否则引用保护会静默失效。
+    // 回执账落点与运行时同一套解析：DSH_WORKSESSION_CREATE_OUTBOX 覆盖时也要找到真正的账，否则引用保护会静默失效。
     protectedIds = new Set((await readOutbox(outboxPath)).map(entry => entry.sessionId))
   } catch {
     /* 回执账读不出来就不做引用保护：修剪是维护动作，不许连累派送。 */

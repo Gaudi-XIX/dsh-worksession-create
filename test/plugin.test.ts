@@ -1,6 +1,6 @@
 // 冒烟测试：加载**构建产物** index.js（不是源码），用假 ctx 验证注册形状与端到端行为。
 // 跑之前先 `bun run build`。宿主 SDK 由 tsconfig paths 指到 test/stubs/dsh-tools.ts。
-// 台账落点被指到 .tmp 下：本测试**不许**碰用户真实的 $DSH_HOME/session-create（见 beforeAll）。
+// 台账落点被指到 .tmp 下：本测试**不许**碰用户真实的 $DSH_HOME/worksession-create（见 beforeAll）。
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -19,15 +19,15 @@ type Spec = {
 
 const TMP_ROOT = uniqueTmpRoot('plugin')
 const AMBIENT_LEDGER = join(TMP_ROOT, 'plugin-test-ledger.jsonl')
-const previousLedger = process.env.DSH_SESSION_CREATE_LEDGER
+const previousLedger = process.env.DSH_WORKSESSION_CREATE_LEDGER
 // 回执落盘账（src/outbox.ts）：apply() 挂完监听会补投一次盘上欠着的回执。冒烟测试把它指到自己的空账上，
 // 既不读真宿主留下的收件箱，也不与别的测试共用 .tmp 里同一份账。
 const AMBIENT_OUTBOX = join(TMP_ROOT, 'plugin-test-outbox.json')
-const previousOutbox = process.env.DSH_SESSION_CREATE_OUTBOX
+const previousOutbox = process.env.DSH_WORKSESSION_CREATE_OUTBOX
 // 启动选项配置（src/config.ts）：首次加载会在配置落点写一份注释模板。冒烟测试把它指到 .tmp 下，
 // 不许在真 $DSH_HOME 里留东西。
 const AMBIENT_LAUNCH_OPTIONS = join(TMP_ROOT, 'plugin-test-launch-options.json')
-const previousLaunchOptions = process.env.DSH_SESSION_CREATE_LAUNCH_OPTIONS
+const previousLaunchOptions = process.env.DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS
 // 启动自检（src/autoresume.ts）默认会在 apply() 后延迟 6 秒读真盘并投递。冒烟测试不许碰真会话，
 // 整段跑在关闭开关下：apply() 连定时器都不会注册。
 const previousAutoResume = process.env.DSH_AUTORESUME_DISABLE
@@ -100,19 +100,19 @@ beforeAll(async () => {
     model: '', effort: '', permission: 'danger-full-access', preset: 'auto',
     team_mode: false, workspace: '', folder: '', workDir: '', allowVariableWorkspace: true,
   }), 'utf8')
-  process.env.DSH_SESSION_CREATE_LEDGER = AMBIENT_LEDGER
-  process.env.DSH_SESSION_CREATE_OUTBOX = AMBIENT_OUTBOX
-  process.env.DSH_SESSION_CREATE_LAUNCH_OPTIONS = AMBIENT_LAUNCH_OPTIONS
+  process.env.DSH_WORKSESSION_CREATE_LEDGER = AMBIENT_LEDGER
+  process.env.DSH_WORKSESSION_CREATE_OUTBOX = AMBIENT_OUTBOX
+  process.env.DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS = AMBIENT_LAUNCH_OPTIONS
   process.env.DSH_AUTORESUME_DISABLE = '1'
 })
 
 afterAll(async () => {
-  if (previousLedger === undefined) delete process.env.DSH_SESSION_CREATE_LEDGER
-  else process.env.DSH_SESSION_CREATE_LEDGER = previousLedger
-  if (previousOutbox === undefined) delete process.env.DSH_SESSION_CREATE_OUTBOX
-  else process.env.DSH_SESSION_CREATE_OUTBOX = previousOutbox
-  if (previousLaunchOptions === undefined) delete process.env.DSH_SESSION_CREATE_LAUNCH_OPTIONS
-  else process.env.DSH_SESSION_CREATE_LAUNCH_OPTIONS = previousLaunchOptions
+  if (previousLedger === undefined) delete process.env.DSH_WORKSESSION_CREATE_LEDGER
+  else process.env.DSH_WORKSESSION_CREATE_LEDGER = previousLedger
+  if (previousOutbox === undefined) delete process.env.DSH_WORKSESSION_CREATE_OUTBOX
+  else process.env.DSH_WORKSESSION_CREATE_OUTBOX = previousOutbox
+  if (previousLaunchOptions === undefined) delete process.env.DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS
+  else process.env.DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS = previousLaunchOptions
   if (previousAutoResume === undefined) delete process.env.DSH_AUTORESUME_DISABLE
   else process.env.DSH_AUTORESUME_DISABLE = previousAutoResume
   // 自测自清：只删本文件这次运行取的临时根（三本环境账都在它下面）。
@@ -121,7 +121,7 @@ afterAll(async () => {
 
 describe('插件清单', () => {
   test('只 inject tools：其余平台服务走 ctx.get 宽容路径', () => {
-    expect(name).toBe('session-create')
+    expect(name).toBe('dsh-worksession-create')
     expect(inject).toEqual(['tools'])
   })
 
@@ -422,7 +422,7 @@ describe('派送 → 读回（构建产物）', () => {
   test('台账一览默认只列本调用方派的单子；all: true 才列全量', async () => {
     const dir = await mkdtemp(join(TMP_ROOT, 'dsc-list-'))
     const ledger = join(dir, 'ledger.jsonl')
-    process.env.DSH_SESSION_CREATE_LEDGER = ledger
+    process.env.DSH_WORKSESSION_CREATE_LEDGER = ledger
     try {
       // 直接铺台账：假宿主每次 create_session 都返回同一个 sess-9，两单会按 sessionId 合并成一条，
       // 测不到「两个派活人各有一单」这个形状。
@@ -442,7 +442,7 @@ describe('派送 → 读回（构建产物）', () => {
       expect(stranger).toContain('No Session has been dispatched by this Session yet')
       expect(stranger).not.toContain('我的单')
     } finally {
-      process.env.DSH_SESSION_CREATE_LEDGER = AMBIENT_LEDGER
+      process.env.DSH_WORKSESSION_CREATE_LEDGER = AMBIENT_LEDGER
       await rm(dir, { recursive: true, force: true })
     }
   })
@@ -461,7 +461,7 @@ describe('派送 → 读回（构建产物）', () => {
   test('台账为空且不给 ID → 明确说没有可读的会话，不去猜一个', async () => {
     const empty = join(TMP_ROOT, 'empty-ledger.jsonl')
     await rm(empty, { force: true })
-    process.env.DSH_SESSION_CREATE_LEDGER = empty
+    process.env.DSH_WORKSESSION_CREATE_LEDGER = empty
     try {
       const { tools } = load()
       const read = await (tools.get('read_session_transcript') as Spec).execute({})
@@ -469,13 +469,13 @@ describe('派送 → 读回（构建产物）', () => {
       const listed = await (tools.get('list_dispatched_sessions') as Spec).execute({})
       expect(listed).toContain('No Session has been dispatched')
     } finally {
-      process.env.DSH_SESSION_CREATE_LEDGER = AMBIENT_LEDGER
+      process.env.DSH_WORKSESSION_CREATE_LEDGER = AMBIENT_LEDGER
     }
   })
 
   test('台账读不出来（路径其实是个目录）→ 如实报原因，不说「还没派送过」', async () => {
     const asDir = await mkdtemp(join(TMP_ROOT, 'ledger-dir-'))
-    process.env.DSH_SESSION_CREATE_LEDGER = asDir
+    process.env.DSH_WORKSESSION_CREATE_LEDGER = asDir
     try {
       const { tools } = load()
       const listed = await (tools.get('list_dispatched_sessions') as Spec).execute({})
@@ -487,7 +487,7 @@ describe('派送 → 读回（构建产物）', () => {
       expect(read).toContain('could not be read')
       expect(read).not.toContain('give a session id')
     } finally {
-      process.env.DSH_SESSION_CREATE_LEDGER = AMBIENT_LEDGER
+      process.env.DSH_WORKSESSION_CREATE_LEDGER = AMBIENT_LEDGER
       await rm(asDir, { recursive: true, force: true })
     }
   })

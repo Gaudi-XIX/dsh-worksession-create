@@ -2,6 +2,17 @@
 
 按提交日期记。发布到 npm 的版本号以本文件与 `package.json` 一致。
 
+## 0.18.0 · 2026-12-24
+
+> 产品对齐（PRODUCT.md 第 1、3 条）：这一版只改名，不改工具语义——包名、插件注册名、客户端槽位键、HTTP 路由、日志前缀、env 前缀、数据目录统一到 `worksession-create`；旧插件 `dsbot-session-create` 自此停止维护、不再更新，对外三面（GitHub / npm / dsmarket）另出停用公告。
+
+**改名 `dsbot-session-create` → `dsh-worksession-create`（0.18.0）**
+
+- **成因**：这个插件已从「DS Bot 专用」抽出为通用核心，名字里的 `dsbot` 与它现在的职责对不上；旧名已在 npm / GitHub / dsmarket 三面暴露给外部用户，改名必须一次做完，旧名只保留历史说明与停用公告，不长期并存。
+- **改动**：`package.json` 的 `name` 改 `dsh-worksession-create`、`version` 改 `0.18.0`、`description` 去掉 DSBot 语境、`repository.url` 与新增 `homepage` / `bugs` 指向新仓 `Gaudi-XIX/dsh-worksession-create`；`cordis.patch.yml` 的 `id` 改 `worksession-create`、`name` 改 `dsh-worksession-create`；`src/index.ts` 插件导出 `name` 改新名；`client/index.ts` 的 `name` / `LOCALE` / `BUNDLE_KEY` / `ROW_KEY` / warn 前缀同批改；`client/config-form.ts` 表单项 id 前缀改 `dsh-worksession-create-`、`LAUNCH_OPTIONS_ROUTE` 改 `/worksession-create/launch-options`；`src/panel.ts` 的 `PANEL_ROUTE` 同批改；`scripts/build-client.mjs` 的 `MODULE_ID` 同批改；日志前缀统一 `[dsh-worksession-create]`；数据 env 前缀 `DSH_SESSION_CREATE_*` → `DSH_WORKSESSION_CREATE_*`（core / config / outbox / autoresume / panel / 测试同批）；`README.md` / `ABOUT.txt` / `PRODUCT.md` 同步新名，README 顶部加一句「前身 dsbot-session-create，已停止维护」。历史条目一字不改。
+- **边界**：四个工具的入参、回执、台账、preset / permission / model 语义全不动，只换名与路径；旧数据目录 `$DSH_HOME/bot/session-create` 不自动清理，由停机迁移脚本合并去重后随备份处置；profile 的 dependency 与 `dsh.profile.bundles` 不在本包内改，由停机窗口脚本执行。
+- **实测读数**：`bun test` = **398 pass / 0 fail / 1622 expect() calls / 14 files**（bun 1.3.13）；`bun run build` → `index.js` **166,702 字节**（sha256 `49c9daaf043775381770b8d8f301084ba01b3535d719ceac80cacf102286e52d`）；`bun run build:client` → `dist/client.js` **13,723 字节**（sha256 `f57e1dbfaadfb0b5c10a2551985476e73fda49f8bd918be49f988e12a314d714`）。旧名静态扫描（`src/**`、`client/**`、`test/**`、`package.json`、`cordis.patch.yml`、`scripts/**`）零命中；仅本文件历史条目与 README「前身」说明保留旧名。
+
 ## 未发布（Unreleased）
 
 > 产品对齐（PRODUCT.md 第 2、4 条）：本段不绑新版本号，补两条文档与测试口径——回执去重键第二分量的混合单位说明，以及测试临时根 `.tmp` 零残留的机械断言。

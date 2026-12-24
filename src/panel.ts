@@ -1,8 +1,8 @@
 // 设置面板（宿主半边）：把「新会话的默认启动参数」做成一张能整份改的表单。
 //
 // 表单本体在客户端半边（client/，挂在插件详情页的两个 slots 上），本文件只提供两条端点：
-//   GET  /session-create/launch-options  → PanelSnapshot（当前值 + 模板初值 + 9 行字段视图 + 候选 + sources）
-//   POST /session-create/launch-options  → 收 8 个可改字段的可选子集，写盘后回读校验，回同一份快照
+//   GET  /worksession-create/launch-options  → PanelSnapshot（当前值 + 模板初值 + 9 行字段视图 + 候选 + sources）
+//   POST /worksession-create/launch-options  → 收 8 个可改字段的可选子集，写盘后回读校验，回同一份快照
 // 同级路径上的旧 HTML 页面已移除（design D-5）：配置入口只有插件详情页一处。
 //
 // 为什么 GET 与 POST 是**一条** register 而不是两条：宿主 WebServer 的「重复 (kind, path)
@@ -28,7 +28,7 @@ import {
 } from './config'
 import { SessionCreateError, isFolder, worksessionCreateDir } from './core'
 
-export const PANEL_ROUTE = '/session-create/launch-options'
+export const PANEL_ROUTE = '/worksession-create/launch-options'
 
 // 宿主 `agentPresets.list()` 拿不到时的已知档 id：随包五档
 // （planning-context.md:19，出处 presets/ 目录与 compositions.md:7）。

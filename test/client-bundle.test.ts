@@ -91,12 +91,12 @@ describe('dist/client.js', () => {
   test('产物结构：守卫 + 唯一一处 __toCommonJS + 尾部形状 + 外部依赖未内联', () => {
     const lines = source.split('\n')
     expect(lines[0]).toContain('typeof window === "undefined" || !window.__ModuleLoader__')
-    expect(lines[1]).toBe('window.__ModuleLoader__.load({ id: "dsbot-session-create", factory: (require) => {')
+    expect(lines[1]).toBe('window.__ModuleLoader__.load({ id: "dsh-worksession-create", factory: (require) => {')
 
     const occurrences = source.split('module.exports = __toCommonJS(').length - 1
     expect(occurrences).toBe(1)
 
-    expect(source.split('window.__ModuleLoader__.load({ id: "dsbot-session-create').length - 1).toBe(1)
+    expect(source.split('window.__ModuleLoader__.load({ id: "dsh-worksession-create').length - 1).toBe(1)
     expect(source.trimEnd().endsWith('return module.exports; } });\n}')).toBe(true)
     expect(source).toContain('require("react")')
     expect(source).toContain('require("@deepseek-ai/dsh-client-ui-primitives")')
@@ -105,8 +105,8 @@ describe('dist/client.js', () => {
   test('执行后导出 name / inject / apply 三键且 apply 可调用（execute）', () => {
     const { loads } = loadClient()
     expect(loads.length).toBe(1)
-    expect(loads[0].id).toBe('dsbot-session-create')
-    expect(loads[0].exports.name).toBe('dsbot-session-create')
+    expect(loads[0].id).toBe('dsh-worksession-create')
+    expect(loads[0].exports.name).toBe('dsh-worksession-create')
     expect(Array.isArray(loads[0].exports.inject)).toBe(true)
     expect(loads[0].exports.inject).toContain('slots')
     expect(typeof loads[0].exports.apply).toBe('function')
@@ -119,9 +119,9 @@ describe('dist/client.js', () => {
 
     expect(registrations.length).toBe(2)
     expect(registrations[0].name).toBe('plugins.bundle.config')
-    expect(registrations[0].key).toBe('dsbot-session-create')
+    expect(registrations[0].key).toBe('dsh-worksession-create')
     expect(registrations[1].name).toBe('plugins.row.config')
-    expect(registrations[1].key).toBe('dsbot-session-create#dsbot-session-create')
+    expect(registrations[1].key).toBe('dsh-worksession-create#dsh-worksession-create')
     expect(registrations[0].component).toBe(registrations[1].component)
 
     // 一条槽位注册抛错只跳过这一条，另一条照常。
@@ -252,7 +252,7 @@ describe('注入式 stub：表单渲染与只发脏字段', () => {
     const tree = renderLaunchTree(injectStubDeps(), launchSnapshot, {}, { failed: '', saved: false, reordered: false, saving: false, stage: () => {}, onSave: () => {} })
     const ids: string[] = []
     collectIds(tree, ids)
-    const prefix = 'dsbot-session-create-'
+    const prefix = 'dsh-worksession-create-'
     const names = ids.filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length))
     expect(names).toEqual(['model', 'effort', 'permission', 'preset', 'team_mode', 'allowVariableWorkspace', 'workspace', 'folder', 'workDir', 'title'])
   })

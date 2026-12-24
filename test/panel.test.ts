@@ -1,8 +1,8 @@
 // 设置面板（src/panel.ts）的路由装配、快照与写盘行为。
 // 用假 ctx：`inject(['webServer'], cb)` 直接把一个收集 register 的假 webServer 交给回调；
 // 宿主服务一律走 `ctx.get()` 的宽容路径（与生产同形）。
-// 配置落点一律指到 .tmp 下的临时文件（DSH_SESSION_CREATE_LAUNCH_OPTIONS），跑完清理，
-// 不许碰用户真实的 $DSH_HOME/session-create。
+// 配置落点一律指到 .tmp 下的临时文件（DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS），跑完清理，
+// 不许碰用户真实的 $DSH_HOME/worksession-create。
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -238,7 +238,7 @@ describe('设置面板路由', () => {
     expect(routes.every(entry => entry.kind === 'exact' && entry.auth === 'anonymous')).toBe(true)
     expect(routes.every(entry => typeof entry.handler === 'function')).toBe(true)
     // 负向：旧页面路径不再注册（design D-5 的唯一终态）
-    expect(routes.find(entry => entry.path === '/session-create/panel')).toBeUndefined()
+    expect(routes.find(entry => entry.path === '/worksession-create/panel')).toBeUndefined()
   })
 
   test('宿主没有 webServer / 没有 inject / register 抛错时都不抛', () => {
@@ -252,7 +252,7 @@ describe('设置面板路由', () => {
   })
 })
 
-describe('GET /session-create/launch-options', () => {
+describe('GET /worksession-create/launch-options', () => {
   test('返回 9 行字段视图、五组候选与逐字段 sources', async () => {
     const { path } = await tempConfig('get-host')
     await writeFile(path, configText({ model: 'magpie-gateway/group/pool', preset: 'cordis' }), 'utf8')
@@ -532,7 +532,7 @@ describe('GET /session-create/launch-options', () => {
   })
 })
 
-describe('POST /session-create/launch-options', () => {
+describe('POST /worksession-create/launch-options', () => {
   test('整份写入多个字段，注释与其余字段原样保留，回读全等', async () => {
     const { dir, path } = await tempConfig('post-write')
     const original = [

@@ -1,4 +1,6 @@
-# dsbot-session-create
+# dsh-worksession-create
+
+> 前身是旧插件 `dsbot-session-create`（已停止维护、不再更新）；本仓是改名后的通用版本，包名、插件 id、数据目录与 env 前缀都已换成 `worksession-create`。
 
 产品原则见同目录 [`PRODUCT.md`](PRODUCT.md)：动手改这个插件之前先读它。
 
@@ -99,10 +101,10 @@ list_dispatched_sessions(limit?, all?)
 `create_session` 每次执行都会读一份**本地 JSON 配置**。落点：**默认**与派送台账同目录，但只由这两个变量决定，与台账的落点变量无关：
 
 ```
-$DSH_HOME/bot/session-create/launch-options.json      # 可用 DSH_SESSION_CREATE_LAUNCH_OPTIONS 覆盖
+$DSH_HOME/worksession-create/launch-options.json      # 可用 DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS 覆盖
 ```
 
-精确不变式：`DSH_SESSION_CREATE_LEDGER` **只搬台账**，不搬这份配置；这份配置的落点仍然只由 `DSH_SESSION_CREATE_LAUNCH_OPTIONS`（给了就用它）或 `$DSH_HOME`（缺省 `~/.dsh`）决定。所以两者碰巧同目录只是默认落点的结果，不是「跟着台账走」的规则——把台账搬到别处，配置仍留在原处。
+精确不变式：`DSH_WORKSESSION_CREATE_LEDGER` **只搬台账**，不搬这份配置；这份配置的落点仍然只由 `DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS`（给了就用它）或 `$DSH_HOME`（缺省 `~/.dsh`）决定。所以两者碰巧同目录只是默认落点的结果，不是「跟着台账走」的规则——把台账搬到别处，配置仍留在原处。
 
 首次加载时若文件不存在，插件会**生成一份带 `//` 注释的默认模板**（只在整行注释上识别 `//`，不做 JSONC 解析；用户只改值，不改格式）。**模板各字段初值不取插件写死的占位值，而是生成那一刻读宿主「新建会话」的当前默认参数**（全局默认模型与档位、默认权限档、团队开关进程级默认；任一处读不到或抛错就逐字段回落到下表内置默认）。**`preset` 是唯一例外**：初值恒为 `"auto"`，不再抄生成那一刻的宿主默认档——跟随宿主默认发生在**每次派单那一刻**，宿主之后换了默认档也照样跟得上。生成之后这份 JSON 就是单一事实源——宿主默认再变化也不会回写，要跟着变就自己改文件或删掉重新生成。字段与缺省值（即宿主读不到时的回落值）：
 
@@ -128,8 +130,8 @@ $DSH_HOME/bot/session-create/launch-options.json      # 可用 DSH_SESSION_CREAT
 
 表单的数据通道是插件自己的两条宿主路由（宿主装了 `webServer` 才注册；没有就整块静默跳过，插件其余部分照常）：
 
-- `GET /session-create/launch-options` —— 返回 `{ current, template, fields, candidates, sources, failures }`：10 行字段视图（9 个可改 + 只读 `title`）、五组候选（preset / permission / workspace / model / effort）、逐字段标注候选来自宿主还是内置兜底。
-- `POST /session-create/launch-options` —— body 是 9 个可改字段的**可选子集**；未知字段、错类型、未知 `preset`、未知 `workspace`、`folder` / `workDir` 不是已存在目录、坏 body 一律 `400` + `{ error }`，一个字节都不写。`allowVariableWorkspace` 走同一通道，必须是布尔值。
+- `GET /worksession-create/launch-options` —— 返回 `{ current, template, fields, candidates, sources, failures }`：10 行字段视图（9 个可改 + 只读 `title`）、五组候选（preset / permission / workspace / model / effort）、逐字段标注候选来自宿主还是内置兜底。
+- `POST /worksession-create/launch-options` —— body 是 9 个可改字段的**可选子集**；未知字段、错类型、未知 `preset`、未知 `workspace`、`folder` / `workDir` 不是已存在目录、坏 body 一律 `400` + `{ error }`，一个字节都不写。`allowVariableWorkspace` 走同一通道，必须是布尔值。
 
 写盘走临时文件 + `rename` 原子替换：逐字段按行找唯一命中行只换值，文件里其余字段与整行注释原样保留；找不到唯一命中行时整份重排（宁可丢注释也不留坏文件），并在响应里回 `reordered: true`。写后回读校验，回读不一致报 `write-verify-failed`。GET 与 POST 是同一个 handler 按 `req.method` 分派——宿主对重复的 `(kind, path)` 直接抛错，不能注册成两条 route。
 
@@ -157,7 +159,7 @@ bun run build:client        # bun 须在 PATH，本机在 F:/Env/bun/bin
 每次 `create_session` 成功，都会往**派送台账**追加一行：
 
 ```
-$DSH_HOME/bot/session-create/dispatched-sessions.jsonl      # 可用 DSH_SESSION_CREATE_LEDGER 覆盖
+$DSH_HOME/worksession-create/dispatched-sessions.jsonl      # 可用 DSH_WORKSESSION_CREATE_LEDGER 覆盖
 ```
 
 每行记住：会话 id、标题、落位、提示词开头、派送时刻，以及这一单实际下发的 `preset` / `permission` / `approvalPolicy`，和**派活人的会话 id**（回执按它投回去）。建了会话、但**权限档**这一步失败的单会补写一行 `failed`（`src/core.ts:621`），否则事后谁都在会话列表里找不到那个空会话；提示词投递失败走另一条路——归档会话并报 `prompt-failed`，不写台账。
@@ -166,11 +168,11 @@ $DSH_HOME/bot/session-create/dispatched-sessions.jsonl      # 可用 DSH_SESSION
 
 读回回执与「已读/已通知」标记**也是追加**：不重写整份台账，只在末尾再追加一条带新字段的同行记录，读取时按 `sessionId` 后写的覆盖先写的（`readLedger`）。并发的两条派活线因此不会互相覆盖，也不会留下 `.tmp-` 孤儿文件。
 
-**标记批量落盘**：`markRead` / `markNotified` 只改内存里的账槽，攒 **600 ms** 一拍、一次 `appendFile` 写完整队（同一会话多次标记合并成一行，后写覆盖前写）。窗口可用 `DSH_SESSION_CREATE_MARK_FLUSH_MS` 覆盖，夹在 100–5000 ms；`flushLedgerWrites()` 供收口与测试显式冲一次。代价是硬杀进程最多丢一个窗口内的标记——进程内的重复投递另有 `notified` 集合挡着，跨实例靠 `notifiedAt` / `lastReadSeq`，窗口化的后果只是「重启后可能补投一条已经投过的回执」，不改变任何一条投递判定的方向。台账修剪也从「每次追加都跑」挪到这一拍上按需跑（`index.size > 100` 才剪），100 会话上限、回执账引用保护与记废补账的语义一字未动；只 append 不标记的进程靠冷启动第一次追加挂起来的那一拍建槽并修剪，不会无界增长。
+**标记批量落盘**：`markRead` / `markNotified` 只改内存里的账槽，攒 **600 ms** 一拍、一次 `appendFile` 写完整队（同一会话多次标记合并成一行，后写覆盖前写）。窗口可用 `DSH_WORKSESSION_CREATE_MARK_FLUSH_MS` 覆盖，夹在 100–5000 ms；`flushLedgerWrites()` 供收口与测试显式冲一次。代价是硬杀进程最多丢一个窗口内的标记——进程内的重复投递另有 `notified` 集合挡着，跨实例靠 `notifiedAt` / `lastReadSeq`，窗口化的后果只是「重启后可能补投一条已经投过的回执」，不改变任何一条投递判定的方向。台账修剪也从「每次追加都跑」挪到这一拍上按需跑（`index.size > 100` 才剪），100 会话上限、回执账引用保护与记废补账的语义一字未动；只 append 不标记的进程靠冷启动第一次追加挂起来的那一拍建槽并修剪，不会无界增长。
 
-**读缓存与失效边界**：台账、回执账、`bot/state.json` 共用一层 stat 键缓存（`src/file-cache.ts`），键是 `dev:ino:size:mtimeNs:ctimeNs` 五值全等（bigint stat 的纳秒字段）——文件没变就直返上次解析结果（0 次 `readFile`、0 次 `JSON.parse`），追加/原地截断改 `size` + `mtimeNs`、`tmp`+`rename` 整份重写换 `ino`，同尺寸同 tick 原地改写由纳秒 `ctimeNs` 兜住，三类外部写者都能检出。**Windows 边界**：同尺寸原地改写且系统不推进时间戳的极端情形，纯 stat 键无法区分（正常写路径是 `tmp`+`rename` 换 `ino`；测试用尺寸变化覆盖可检出面）。**退化面**：若账落在 `ino` 恒 0 或时间戳只有秒级分辨率的文件系统（FAT / 部分网络盘）上，这个谓词会退化成 `size` 单格——同字节数的整份重写可能漏看。本机唯一载体是 NTFS（实测各格都是真值格），不为退化盘加兜底分支。
+**读缓存与失效边界**：台账、回执账两个消费者共用一层 stat 键缓存（`src/file-cache.ts`），键是 `dev:ino:size:mtimeNs:ctimeNs` 五值全等（bigint stat 的纳秒字段）——文件没变就直返上次解析结果（0 次 `readFile`、0 次 `JSON.parse`），追加/原地截断改 `size` + `mtimeNs`、`tmp`+`rename` 整份重写换 `ino`，同尺寸同 tick 原地改写由纳秒 `ctimeNs` 兜住，三类外部写者都能检出。**Windows 边界**：同尺寸原地改写且系统不推进时间戳的极端情形，纯 stat 键无法区分（正常写路径是 `tmp`+`rename` 换 `ino`；测试用尺寸变化覆盖可检出面）。**退化面**：若账落在 `ino` 恒 0 或时间戳只有秒级分辨率的文件系统（FAT / 部分网络盘）上，这个谓词会退化成 `size` 单格——同字节数的整份重写可能漏看。本机唯一载体是 NTFS（实测各格都是真值格），不为退化盘加兜底分支。
 
-落点为什么在 `bot/` 下：这份账是 **Bot ↔ 人的交接记录**，属于 DS Bot 自己的数据，所以跟在 DS Bot 的 home（`<DSH_HOME>/bot`）里。若 ds-bot 的 home 被它自己的 profile 配置改到别处，用 `DSH_SESSION_CREATE_LEDGER` 对齐。
+落点为什么在插件自己的数据目录下：这份账是本插件自己的记录，所以跟 `launch-options.json` 同目录（`<DSH_HOME>/worksession-create`），与宿主其他数据分开；要接到别处就用 `DSH_WORKSESSION_CREATE_LEDGER` 整体覆盖。
 
 ### `session_message`
 
@@ -252,7 +254,7 @@ $DSH_HOME/bot/session-create/dispatched-sessions.jsonl      # 可用 DSH_SESSION
 「欠派活方一条回执」这件事原先只活在被派会话收工那一刻的进程内存里：静默窗口没到就重启、或宿主当场被杀，这一单的回执就永远丢了，派活方只能靠别处提醒。0.12.0 起先把这笔债写到盘上，再由盘上补投（`src/outbox.ts`，接线在 `src/core.ts` 的 `createDispatchNotifier`）。
 
 - **落点**：与派送台账**同目录**的 `receipt-outbox.json`（跟着台账走，见下条两个 env）。整份文件是一个 `ReceiptEntry[]`，原子替换写入（`tmp` + `rename`），不会出现半截账。
-- **两个 env**：`DSH_SESSION_CREATE_OUTBOX` 覆盖落点路径；`DSH_SESSION_CREATE_OUTBOX_DISABLE=1` 关掉记账（投递照旧，只是重启后不再补投）。
+- **两个 env**：`DSH_WORKSESSION_CREATE_OUTBOX` 覆盖落点路径；`DSH_WORKSESSION_CREATE_OUTBOX_DISABLE=1` 关掉记账（投递照旧，只是重启后不再补投）。
 - **记什么**：`receiptId`、`sessionId`、`headSeq`（回执去重键第二分量：能读到终态消息时是该消息事件序号；读不到时是收口时刻 `endTime` 毫秒）、`dispatcherSessionId`、`dispatcherBotId`、`deliveredTo`、`ghostDeliveredAt`、`returnTo`、`mark`、`turn`、`reason`、`endTime`、`status`（`pending` / `delivered` / `abandoned`）、`attempts`、`createdAt`、`lastAttemptAt`、`deliveredAt`、`closedAt`、`abandonedReason`。
 - **去重键 `receiptId = <sessionId>@<headSeq>`（第二分量混合单位）**：能读到终态 assistant 回复的收口账（有标记的完成回执、末条无标记的记废），第二分量是该条消息的事件序号——同一段终态无论在内存里重试几次、重启重扫几次，读到的都是同一条 assistant 消息、同一个 seq，天然幂等；读不到回复的记废与异常收尾的结局账，第二分量是收口时刻 `endTime`（毫秒），重启重扫拿不到同一时刻，跨进程幂等靠进程内 `endingSent` 兜底（见上一节结局回执的已知残留）。两类各自稳定，不需要额外时间窗去重。
 - **记账点前移到 `turn/end`**：不等 120 秒静默窗口。崩溃窗口从「整整一个静默期」缩到「一次 page 读取」，并且「欠不欠」与「能不能投」解耦——门四之后的任何一道门失败都不再丢账。
@@ -272,7 +274,7 @@ $DSH_HOME/bot/session-create/dispatched-sessions.jsonl      # 可用 DSH_SESSION
 
 宿主重启时在跑的 Bot 会话一并被杀，醒来后没有东西会主动说「刚重启过、盘上有接手指针」。这一段补上它（`src/autoresume.ts`，`src/index.ts:331` 的 `installAutoResume`）：
 
-- **只认两个文件**：指针 `restart-pending.json`，已确认记录 `restart-pending.ack.json`。目录**运行时算**，不写死：`DSH_AUTORESUME_STATE_DIR` > `<DSH_HOME>/bot/session-create`（`DSH_HOME` 缺省 `~/.dsh`，与派送台账同一目录；`src/autoresume.ts` 的 `resolveAutoresumeStateDir`）。要接到别处就设那个 env，不用改代码。
+- **只认两个文件**：指针 `restart-pending.json`，已确认记录 `restart-pending.ack.json`。目录**运行时算**，不写死：`DSH_AUTORESUME_STATE_DIR` > `<DSH_HOME>/worksession-create`（`DSH_HOME` 缺省 `~/.dsh`，与派送台账同一目录；`src/autoresume.ts` 的 `resolveAutoresumeStateDir`）。要接到别处就设那个 env，不用改代码。
 - **目标只能是指针里的 `notify_session_id`**：缺失或不是字符串就跳过。不猜主会话、不遍历会话列表。
 - **投三次**：间隔 6s / 12s / 20s（`src/autoresume.ts:50`，`AUTORESUME_RETRY_DELAYS_MS`；38s 是三次间隔之和，不是总超时——单次投递上限 10s）。宿主刚起来那几秒恰恰是最可能投不进去的时刻，所以单跳不够；只有 `send-failed` 才排下一次，送达、已确认、没指针、没目标都是终态。
 - **幂等只看 `written_at`**：已确认记录里的 `written_at` 不严格新于指针的 `written_at` 就跳过。失败也写一份 ack，但**故意不写 `written_at`**——它只是盘上的证据，不参与幂等判断，所以下次启动照常重试。
@@ -318,7 +320,7 @@ $DSH_HOME/bot/session-create/dispatched-sessions.jsonl      # 可用 DSH_SESSION
 
 ```
 # 在 profile 目录里（<DSH_HOME>/profiles/<profile>）
-# 把 "dsbot-session-create": "link:<本插件目录的绝对路径>" 加进 package.json 的 dependencies
+# 把 "dsh-worksession-create": "link:<本插件目录的绝对路径>" 加进 package.json 的 dependencies
 ```
 
 或直接把本目录复制进 `node_modules/`。装完 **必须重启 DSH**（重启只能由用户执行）。
@@ -327,8 +329,8 @@ $DSH_HOME/bot/session-create/dispatched-sessions.jsonl      # 可用 DSH_SESSION
 
 ```yaml
 - insert:
-    - id: session-create
-      name: dsbot-session-create
+    - id: worksession-create
+      name: dsh-worksession-create
 ```
 
 ## 开发

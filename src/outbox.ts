@@ -18,9 +18,9 @@ import { installSlot, readThrough } from './file-cache'
 /** 账文件名。它跟派送台账同目录（`src/core.ts` 的 defaultLedgerPath 那一边算目录）。 */
 export const RECEIPT_OUTBOX_FILE = 'receipt-outbox.json'
 /** 换个地方账：给到就整份用它（测试与手工排查用，不必改 DSH_HOME）。 */
-export const RECEIPT_OUTBOX_ENV = 'DSH_SESSION_CREATE_OUTBOX'
+export const RECEIPT_OUTBOX_ENV = 'DSH_WORKSESSION_CREATE_OUTBOX'
 /** `=1` 时不再往盘上记账：进程内行为与 0.11 一致（静默窗口照旧投），重启后不补投。 */
-export const RECEIPT_OUTBOX_DISABLE_ENV = 'DSH_SESSION_CREATE_OUTBOX_DISABLE'
+export const RECEIPT_OUTBOX_DISABLE_ENV = 'DSH_WORKSESSION_CREATE_OUTBOX_DISABLE'
 /** 重试退避：第 0 次到点的重试等 30 秒，之后逐级拉长，到顶后固定 10 分钟一跳。 */
 export const RECEIPT_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 600_000] as const
 /** 一条账最多试这么多次就认输：退避总和 22,110 秒 ≈ 6.1 小时，够跨过一轮长重启，又不至于永远挂着。 */
@@ -92,7 +92,7 @@ export function receiptIdOf(sessionId: string, terminalKey: number): string {
 }
 
 /**
- * 账落在哪：默认跟派送台账同目录 —— 台账路径已经吃掉了 `DSH_SESSION_CREATE_LEDGER` 与
+ * 账落在哪：默认跟派送台账同目录 —— 台账路径已经吃掉了 `DSH_WORKSESSION_CREATE_LEDGER` 与
  * `DSH_HOME` 两个变量，账跟着它走，测试与运维只需设一个变量就能把两样一起搬走。
  * 台账路径为空时退回 `<DSH_HOME 或 ~/.dsh>/worksession-create/receipt-outbox.json`。
  */

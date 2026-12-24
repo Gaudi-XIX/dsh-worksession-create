@@ -8,25 +8,25 @@ import { apply } from '../index.js'
 
 const TMP = join(tmpdir(), 'dsc-preset-wire-' + Date.now())
 const prev = {
-  ledger: process.env.DSH_SESSION_CREATE_LEDGER,
-  outbox: process.env.DSH_SESSION_CREATE_OUTBOX,
-  launch: process.env.DSH_SESSION_CREATE_LAUNCH_OPTIONS,
+  ledger: process.env.DSH_WORKSESSION_CREATE_LEDGER,
+  outbox: process.env.DSH_WORKSESSION_CREATE_OUTBOX,
+  launch: process.env.DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS,
   autoresume: process.env.DSH_AUTORESUME_DISABLE,
 }
 
 beforeAll(async () => {
   await mkdir(TMP, { recursive: true })
-  process.env.DSH_SESSION_CREATE_LEDGER = join(TMP, 'ledger.jsonl')
-  process.env.DSH_SESSION_CREATE_OUTBOX = join(TMP, 'outbox.json')
-  process.env.DSH_SESSION_CREATE_LAUNCH_OPTIONS = join(TMP, 'launch-options.json')
+  process.env.DSH_WORKSESSION_CREATE_LEDGER = join(TMP, 'ledger.jsonl')
+  process.env.DSH_WORKSESSION_CREATE_OUTBOX = join(TMP, 'outbox.json')
+  process.env.DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS = join(TMP, 'launch-options.json')
   process.env.DSH_AUTORESUME_DISABLE = '1'
 })
 
 afterAll(async () => {
   const restore = (key: string, value: string | undefined) => { if (value === undefined) delete process.env[key]; else process.env[key] = value }
-  restore('DSH_SESSION_CREATE_LEDGER', prev.ledger)
-  restore('DSH_SESSION_CREATE_OUTBOX', prev.outbox)
-  restore('DSH_SESSION_CREATE_LAUNCH_OPTIONS', prev.launch)
+  restore('DSH_WORKSESSION_CREATE_LEDGER', prev.ledger)
+  restore('DSH_WORKSESSION_CREATE_OUTBOX', prev.outbox)
+  restore('DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS', prev.launch)
   restore('DSH_AUTORESUME_DISABLE', prev.autoresume)
   await rm(TMP, { recursive: true, force: true })
 })

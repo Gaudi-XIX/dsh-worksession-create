@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const entry = resolve(root, 'client/index.ts')
 const outFile = resolve(root, 'dist/client.js')
-const MODULE_ID = 'dsbot-session-create'
+const MODULE_ID = 'dsh-worksession-create'
 const GUARD = 'if (typeof window === "undefined" || !window.__ModuleLoader__) { /* 宿主没有客户端装载器：整块不执行 */ } else {'
 const OPEN = `window.__ModuleLoader__.load({ id: ${JSON.stringify(MODULE_ID)}, factory: (require) => {`
 const PRELUDE = 'var module = { exports: {} }; var exports = module.exports;'

@@ -69,7 +69,7 @@ describe('回执落盘账：落点与读写', () => {
     const fallback = defaultOutboxPath({ DSH_HOME: 'D:\\dsh' }, 'C:\\Users\\someone', '')
     expect(fallback).toBe(`D:\\dsh\\worksession-create\\${RECEIPT_OUTBOX_FILE}`)
     // env 覆盖优先于两者。
-    expect(defaultOutboxPath({ DSH_SESSION_CREATE_OUTBOX: 'D:\\other\\box.json' }, 'C:\\u', 'D:\\dsh\\x.jsonl')).toBe('D:\\other\\box.json')
+    expect(defaultOutboxPath({ DSH_WORKSESSION_CREATE_OUTBOX: 'D:\\other\\box.json' }, 'C:\\u', 'D:\\dsh\\x.jsonl')).toBe('D:\\other\\box.json')
   })
 
   test('文件不存在 = 空账（不是错误）；坏 JSON 必须抛（坏账当成空账等于静默丢债）', async () => {

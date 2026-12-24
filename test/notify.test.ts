@@ -65,7 +65,7 @@ function ledgerFor(name: string): string {
   return join(TMP_ROOT, `notify-${name}.jsonl`)
 }
 
-/** 回执落盘账的落点：与台账同目录（真实环境里跟 DSH_SESSION_CREATE_LEDGER 走，见 design D12）。 */
+/** 回执落盘账的落点：与台账同目录（真实环境里跟 DSH_WORKSESSION_CREATE_LEDGER 走，见 design D12）。 */
 function outboxFor(name: string): string {
   return join(TMP_ROOT, `notify-${name}.outbox.json`)
 }
@@ -1099,10 +1099,10 @@ describe('完成回执：接线', () => {
 
   test('installDispatchNotify：挂上 session/event，到点真的投一条（真定时器，窗口压到 1ms）', async () => {
     const ledgerPath = ledgerFor('installed')
-    const previousOutbox = process.env.DSH_SESSION_CREATE_OUTBOX
+    const previousOutbox = process.env.DSH_WORKSESSION_CREATE_OUTBOX
     // 挂监听即补投一次盘上欠账（installDispatchNotify 里那次 reconcile）——指到本用例自己的账上，
     // 免得读到别人留下的收件箱。
-    process.env.DSH_SESSION_CREATE_OUTBOX = outboxFor('installed')
+    process.env.DSH_WORKSESSION_CREATE_OUTBOX = outboxFor('installed')
     await seed(ledgerPath)
     const prompts: Record<string, unknown>[] = []
     const handlers: { name: string; handler: (session: unknown, event: unknown) => void }[] = []
@@ -1148,8 +1148,8 @@ describe('完成回执：接线', () => {
     await handlers[0].handler({ id: 'sess-1' }, { type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
     // 监听器是 fire-and-forget（宿主事件面没人接返回值），只能等窗口到点后再断言投递结果。
     await new Promise(resolve => setTimeout(resolve, 50))
-    if (previousOutbox === undefined) delete process.env.DSH_SESSION_CREATE_OUTBOX
-    else process.env.DSH_SESSION_CREATE_OUTBOX = previousOutbox
+    if (previousOutbox === undefined) delete process.env.DSH_WORKSESSION_CREATE_OUTBOX
+    else process.env.DSH_WORKSESSION_CREATE_OUTBOX = previousOutbox
     // 断言适配（LEAD 2026-12-20 批准）：挂监听那次 reconcile 会顺手做一次进度扫描，按 design
     // 「空闲超过 30 分钟无终态 → 疑似漏回执」给 seed 出来的旧单发一条探询是合法行为。
     // 被断言的产品语义不变：回执恰有一条，正文带 turn 3。
@@ -1188,11 +1188,11 @@ describe('完成回执：接线', () => {
 
   test('构建产物：create_session 把派活人的会话 id 记进台账，并把回执监听挂上 ctx', async () => {
     const ledgerPath = ledgerFor('built')
-    const previous = process.env.DSH_SESSION_CREATE_LEDGER
-    const previousOutbox = process.env.DSH_SESSION_CREATE_OUTBOX
+    const previous = process.env.DSH_WORKSESSION_CREATE_LEDGER
+    const previousOutbox = process.env.DSH_WORKSESSION_CREATE_OUTBOX
     try {
-      process.env.DSH_SESSION_CREATE_LEDGER = ledgerPath
-      process.env.DSH_SESSION_CREATE_OUTBOX = outboxFor('built')
+      process.env.DSH_WORKSESSION_CREATE_LEDGER = ledgerPath
+      process.env.DSH_WORKSESSION_CREATE_OUTBOX = outboxFor('built')
       const { tools, events } = builtArtifact()
       // 现在还会挂 tools/pre-execute（主会话防呆），回执监听仍必须挂上 session/event。
       expect(events).toContain('session/event')
@@ -1207,20 +1207,20 @@ describe('完成回执：接线', () => {
 
       expect((await readLedger(ledgerPath))[0].dispatcherSessionId).toBe('chief-1')
     } finally {
-      if (previous === undefined) delete process.env.DSH_SESSION_CREATE_LEDGER
-      else process.env.DSH_SESSION_CREATE_LEDGER = previous
-      if (previousOutbox === undefined) delete process.env.DSH_SESSION_CREATE_OUTBOX
-      else process.env.DSH_SESSION_CREATE_OUTBOX = previousOutbox
+      if (previous === undefined) delete process.env.DSH_WORKSESSION_CREATE_LEDGER
+      else process.env.DSH_WORKSESSION_CREATE_LEDGER = previous
+      if (previousOutbox === undefined) delete process.env.DSH_WORKSESSION_CREATE_OUTBOX
+      else process.env.DSH_WORKSESSION_CREATE_OUTBOX = previousOutbox
     }
   })
 
   test('构建产物：台账够 5 条有效样本时，create_session 也不再建 deadline watch', async () => {
     const ledgerPath = ledgerFor('built-deadline')
-    const previous = process.env.DSH_SESSION_CREATE_LEDGER
-    const previousOutbox = process.env.DSH_SESSION_CREATE_OUTBOX
+    const previous = process.env.DSH_WORKSESSION_CREATE_LEDGER
+    const previousOutbox = process.env.DSH_WORKSESSION_CREATE_OUTBOX
     try {
-      process.env.DSH_SESSION_CREATE_LEDGER = ledgerPath
-      process.env.DSH_SESSION_CREATE_OUTBOX = outboxFor('built-deadline')
+      process.env.DSH_WORKSESSION_CREATE_LEDGER = ledgerPath
+      process.env.DSH_WORKSESSION_CREATE_OUTBOX = outboxFor('built-deadline')
       const minutes = [10, 20, 30, 40, 100]
       for (const [index, value] of minutes.entries()) {
         const at = 1_000_000 + index * 1_000
@@ -1242,10 +1242,10 @@ describe('完成回执：接线', () => {
       const watch = (await readOutbox(outboxFor('built-deadline'))).find(entry => entry.kind === 'deadline')
       expect(watch).toBeUndefined()
     } finally {
-      if (previous === undefined) delete process.env.DSH_SESSION_CREATE_LEDGER
-      else process.env.DSH_SESSION_CREATE_LEDGER = previous
-      if (previousOutbox === undefined) delete process.env.DSH_SESSION_CREATE_OUTBOX
-      else process.env.DSH_SESSION_CREATE_OUTBOX = previousOutbox
+      if (previous === undefined) delete process.env.DSH_WORKSESSION_CREATE_LEDGER
+      else process.env.DSH_WORKSESSION_CREATE_LEDGER = previous
+      if (previousOutbox === undefined) delete process.env.DSH_WORKSESSION_CREATE_OUTBOX
+      else process.env.DSH_WORKSESSION_CREATE_OUTBOX = previousOutbox
     }
   })
 

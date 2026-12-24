@@ -149,7 +149,7 @@ describe('窗口大小：env 覆盖与夹取', () => {
     expect(markFlushMs({ [MARK_FLUSH_ENV]: '250' })).toBe(250)
   })
 
-  test('DSH_SESSION_CREATE_MARK_FLUSH_MS=100 时不用显式 flush，等 200 ms 原文已有新行（AC4.3）', async () => {
+  test('DSH_WORKSESSION_CREATE_MARK_FLUSH_MS=100 时不用显式 flush，等 200 ms 原文已有新行（AC4.3）', async () => {
     const dir = await tempDir()
     try {
       const ledger = join(dir, 'dispatched-sessions.jsonl')

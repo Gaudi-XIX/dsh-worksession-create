@@ -5,18 +5,18 @@
 // 另一条与插件其余部分照常（design 问 6 的降级面）。
 import { renderSeat } from './config-form'
 
-export const name = 'dsbot-session-create'
+export const name = 'dsh-worksession-create'
 
 export const inject = ['slots']
 
-const LOCALE = 'dsbot-session-create'
+const LOCALE = 'dsh-worksession-create'
 
 const BUNDLE_SLOT = 'plugins.bundle.config'
 const ROW_SLOT = 'plugins.row.config'
 
 /** 包详情页的槽位 key 是裸包名；插件列表行的 key 是 `<包名>#<row id>`。 */
-const BUNDLE_KEY = 'dsbot-session-create'
-const ROW_KEY = 'dsbot-session-create#dsbot-session-create'
+const BUNDLE_KEY = 'dsh-worksession-create'
+const ROW_KEY = 'dsh-worksession-create#dsh-worksession-create'
 
 type SlotsLike = {
   inject?: (slotName: string, register: () => unknown) => unknown
@@ -25,7 +25,7 @@ type SlotsLike = {
 
 function warn(message: unknown, error: unknown): void {
   try {
-    console.warn('[dsbot-session-create] ' + message, error)
+    console.warn('[dsh-worksession-create] ' + message, error)
   } catch {
     /* 宿主 console 不可用时静默 */
   }

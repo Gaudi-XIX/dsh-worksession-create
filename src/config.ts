@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { SessionCreateError, worksessionCreateDir } from './core'
 
-export const LAUNCH_OPTIONS_ENV = 'DSH_SESSION_CREATE_LAUNCH_OPTIONS'
+export const LAUNCH_OPTIONS_ENV = 'DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS'
 export const LAUNCH_OPTIONS_FILE = 'launch-options.json'
 
 export type LaunchConfig = {

@@ -33,7 +33,7 @@ import { fallbackPresetPrompt, loadPresetPrompt } from './preset-prompt'
 export { WORKSESSION_IDENTITY_SERVICE } from './core'
 export type { WorksessionIdentity, ReceiptTarget, DispatchRecord } from './core'
 
-export const name = 'session-create'
+export const name = 'dsh-worksession-create'
 export const inject = ['tools']
 
 const output = {

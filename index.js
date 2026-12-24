@@ -125,8 +125,8 @@ import { dirname as dirname3, join as join3 } from "node:path";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 var RECEIPT_OUTBOX_FILE = "receipt-outbox.json";
-var RECEIPT_OUTBOX_ENV = "DSH_SESSION_CREATE_OUTBOX";
-var RECEIPT_OUTBOX_DISABLE_ENV = "DSH_SESSION_CREATE_OUTBOX_DISABLE";
+var RECEIPT_OUTBOX_ENV = "DSH_WORKSESSION_CREATE_OUTBOX";
+var RECEIPT_OUTBOX_DISABLE_ENV = "DSH_WORKSESSION_CREATE_OUTBOX_DISABLE";
 var RECEIPT_BACKOFF_MS = [30000, 60000, 120000, 300000, 600000];
 var RECEIPT_MAX_ATTEMPTS = 40;
 var RECEIPT_RETENTION_MS = 86400000;
@@ -237,7 +237,7 @@ function pendingOf(entries, sessionId) {
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname as dirname2, join as join2 } from "node:path";
-var LAUNCH_OPTIONS_ENV = "DSH_SESSION_CREATE_LAUNCH_OPTIONS";
+var LAUNCH_OPTIONS_ENV = "DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS";
 var LAUNCH_OPTIONS_FILE = "launch-options.json";
 var PRESET_DEFAULT_MARK = "auto";
 var PRESET_HOST_MARK = "default";
@@ -1363,7 +1363,7 @@ function worksessionCreateDir(env = process.env, home = homedir2()) {
   return join3(root, "worksession-create");
 }
 function defaultLedgerPath(env = process.env, home = homedir2()) {
-  const explicit = (env.DSH_SESSION_CREATE_LEDGER ?? "").trim();
+  const explicit = (env.DSH_WORKSESSION_CREATE_LEDGER ?? "").trim();
   if (explicit !== "")
     return explicit;
   return join3(worksessionCreateDir(env, home), LEDGER_FILE);
@@ -1417,7 +1417,7 @@ function putRecordInSlot(slot, record) {
 var pendingMarks = new Map;
 var ledgerTicks = new Map;
 var ledgerBootstrapped = new Set;
-var MARK_FLUSH_ENV = "DSH_SESSION_CREATE_MARK_FLUSH_MS";
+var MARK_FLUSH_ENV = "DSH_WORKSESSION_CREATE_MARK_FLUSH_MS";
 var DEFAULT_MARK_FLUSH_MS = 600;
 var MARK_FLUSH_MIN_MS = 100;
 var MARK_FLUSH_MAX_MS = 5000;
@@ -2811,7 +2811,7 @@ function installAutoResume(ctx, opts = {}) {
 import { mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { dirname as dirname5, join as join5 } from "node:path";
-var PANEL_ROUTE = "/session-create/launch-options";
+var PANEL_ROUTE = "/worksession-create/launch-options";
 var FALLBACK_PRESET_IDS = ["standard", "cordis", "chat", "ptc", "minimal"];
 var FALLBACK_PERMISSION = "danger-full-access";
 var UNGROUPED_LABEL = "未分组";
@@ -3470,7 +3470,7 @@ async function loadPresetPrompt(services) {
 }
 
 // src/index.ts
-var name = "session-create";
+var name = "dsh-worksession-create";
 var inject = ["tools"];
 var output = {
   schema: { type: "string" },

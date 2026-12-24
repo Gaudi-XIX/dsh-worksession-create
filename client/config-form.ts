@@ -33,7 +33,7 @@ export type ClientDeps = {
   Input: PrimitiveComponent
 }
 
-export const LAUNCH_OPTIONS_ROUTE = '/session-create/launch-options'
+export const LAUNCH_OPTIONS_ROUTE = '/worksession-create/launch-options'
 
 
 const LABELS: Record<FieldName, string> = {
@@ -169,7 +169,7 @@ export function renderLaunchTree(deps: ClientDeps, snapshot: PanelSnapshot | nul
     : current?.model ?? ''
 
   const renderField = (field: FieldView): unknown => {
-    const id = 'dsbot-session-create-' + field.name
+    const id = 'dsh-worksession-create-' + field.name
     const label = LABELS[field.name] ?? field.name
     const value = stageValue(draft, field)
     const disabled = field.editable === false || ui.saving

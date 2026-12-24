@@ -1,5 +1,5 @@
 if (typeof window === "undefined" || !window.__ModuleLoader__) { /* 宿主没有客户端装载器：整块不执行 */ } else {
-window.__ModuleLoader__.load({ id: "dsbot-session-create", factory: (require) => {
+window.__ModuleLoader__.load({ id: "dsh-worksession-create", factory: (require) => {
 var module = { exports: {} }; var exports = module.exports;
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -49,7 +49,7 @@ __export(exports_client, {
 module.exports = __toCommonJS(exports_client);
 
 // client/config-form.ts
-var LAUNCH_OPTIONS_ROUTE = "/session-create/launch-options";
+var LAUNCH_OPTIONS_ROUTE = "/worksession-create/launch-options";
 var LABELS = {
   model: "模型",
   effort: "推理强度",
@@ -149,7 +149,7 @@ function renderLaunchTree(deps, snapshot, draft, ui) {
   const current = snapshotValue.current;
   const model = typeof draft.model === "string" ? draft.model : current?.model ?? "";
   const renderField = (field) => {
-    const id = "dsbot-session-create-" + field.name;
+    const id = "dsh-worksession-create-" + field.name;
     const label = LABELS[field.name] ?? field.name;
     const value = stageValue(draft, field);
     const disabled = field.editable === false || ui.saving;
@@ -304,16 +304,16 @@ function renderSeat(seat) {
 }
 
 // client/index.ts
-var name = "dsbot-session-create";
+var name = "dsh-worksession-create";
 var inject = ["slots"];
-var LOCALE = "dsbot-session-create";
+var LOCALE = "dsh-worksession-create";
 var BUNDLE_SLOT = "plugins.bundle.config";
 var ROW_SLOT = "plugins.row.config";
-var BUNDLE_KEY = "dsbot-session-create";
-var ROW_KEY = "dsbot-session-create#dsbot-session-create";
+var BUNDLE_KEY = "dsh-worksession-create";
+var ROW_KEY = "dsh-worksession-create#dsh-worksession-create";
 function warn(message, error) {
   try {
-    console.warn("[dsbot-session-create] " + message, error);
+    console.warn("[dsh-worksession-create] " + message, error);
   } catch {}
 }
 function registerSlot(ctx, slotName, key) {

@@ -37,7 +37,7 @@ import { realShapedEvents } from './fixtures/events'
 
 const TMP_ROOT = uniqueTmpRoot('read')
 const AMBIENT_LEDGER = join(TMP_ROOT, 'read-test-ambient.jsonl')
-const previousLedger = process.env.DSH_SESSION_CREATE_LEDGER
+const previousLedger = process.env.DSH_WORKSESSION_CREATE_LEDGER
 
 // 本文件里个别用例不显式给台账路径，此时会用默认落点 —— 指到 .tmp，绝不碰用户真实的 $DSH_HOME。
 beforeAll(async () => {
@@ -47,12 +47,12 @@ beforeAll(async () => {
     model: '', effort: '', permission: 'danger-full-access', preset: 'auto',
     team_mode: false, workspace: '', folder: '', workDir: '', allowVariableWorkspace: true,
   }), 'utf8')
-  process.env.DSH_SESSION_CREATE_LEDGER = AMBIENT_LEDGER
+  process.env.DSH_WORKSESSION_CREATE_LEDGER = AMBIENT_LEDGER
 })
 
 afterAll(async () => {
-  if (previousLedger === undefined) delete process.env.DSH_SESSION_CREATE_LEDGER
-  else process.env.DSH_SESSION_CREATE_LEDGER = previousLedger
+  if (previousLedger === undefined) delete process.env.DSH_WORKSESSION_CREATE_LEDGER
+  else process.env.DSH_WORKSESSION_CREATE_LEDGER = previousLedger
   await rm(TMP_ROOT, { force: true, recursive: true })
 })
 
@@ -193,7 +193,7 @@ describe('renderTranscript', () => {
 
 describe('台账', () => {
   test('落点约定：显式环境变量 > DSH_HOME > ~/.dsh；缺省落在 DSH_HOME/worksession-create 下', () => {
-    expect(defaultLedgerPath({ DSH_SESSION_CREATE_LEDGER: 'F:\\a\\l.jsonl', DSH_HOME: 'F:\\b' }, 'C:\\h')).toBe('F:\\a\\l.jsonl')
+    expect(defaultLedgerPath({ DSH_WORKSESSION_CREATE_LEDGER: 'F:\\a\\l.jsonl', DSH_HOME: 'F:\\b' }, 'C:\\h')).toBe('F:\\a\\l.jsonl')
     expect(defaultLedgerPath({ DSH_HOME: 'F:\\b' }, 'C:\\h')).toBe(join('F:\\b', 'worksession-create', 'dispatched-sessions.jsonl'))
     expect(defaultLedgerPath({}, 'C:\\h')).toBe(join('C:\\h', '.dsh', 'worksession-create', 'dispatched-sessions.jsonl'))
   })
@@ -718,7 +718,7 @@ describe('trimLedger：台账修剪（2026-12-02 数据膨胀口径）', () => {
     }
   })
 
-  test('回执账被 DSH_SESSION_CREATE_OUTBOX 搬到别处：引用保护照样生效', async () => {
+  test('回执账被 DSH_WORKSESSION_CREATE_OUTBOX 搬到别处：引用保护照样生效', async () => {
     const dir = await tempDir()
     const previous = process.env[RECEIPT_OUTBOX_ENV]
     try {
