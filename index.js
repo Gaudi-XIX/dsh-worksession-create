@@ -2807,184 +2807,6 @@ function installAutoResume(ctx, opts = {}) {
   attempt(0);
 }
 
-// src/dsbot/index.ts
-import { Service } from "@deepseek-ai/cordis";
-import { homedir as homedir5 } from "node:os";
-
-// src/bot-state.ts
-import { readFileSync as readFileSync2 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { join as join5 } from "node:path";
-function defaultBotStatePath(env = process.env, home = homedir4()) {
-  const explicit = (env.DSH_BOT_STATE_PATH ?? "").trim();
-  if (explicit !== "")
-    return explicit;
-  const root = (env.DSH_HOME ?? "").trim() || join5(home, ".dsh");
-  return join5(root, "bot", "state.json");
-}
-function readBotState(path) {
-  try {
-    const raw = readFileSync2(path, "utf8");
-    const parsed = JSON.parse(raw);
-    const bots = parsed?.bots;
-    if (typeof bots !== "object" || bots === null || Array.isArray(bots))
-      return;
-    return { bots };
-  } catch {
-    return;
-  }
-}
-function currentSessionOf(bot) {
-  const sessionId = bot?.sessionId;
-  return typeof sessionId === "string" ? sessionId : "";
-}
-function botNameOf(bot, fallbackId) {
-  const name = bot?.name;
-  return typeof name === "string" && name !== "" ? name : fallbackId;
-}
-function loadBotState(opts) {
-  return readBotState(opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home));
-}
-function resolveBotOfSession(sessionId, opts = {}) {
-  const wanted = (sessionId ?? "").trim();
-  if (wanted === "")
-    return;
-  const state = loadBotState(opts);
-  if (state === undefined)
-    return;
-  const bots = Object.entries(state.bots).filter(([, bot2]) => typeof bot2 === "object" && bot2 !== null);
-  for (const [botId2, bot2] of bots) {
-    if (currentSessionOf(bot2) === wanted) {
-      return { botId: botId2, botName: botNameOf(bot2, botId2), sessionId: wanted, matchedBy: "current" };
-    }
-  }
-  const segmentHits = [];
-  for (const [botId2, bot2] of bots) {
-    const segments = Array.isArray(bot2.segments) ? bot2.segments : [];
-    const hit = segments.some((segment) => typeof segment === "object" && segment !== null && segment.sessionId === wanted);
-    if (hit)
-      segmentHits.push([botId2, bot2]);
-  }
-  if (segmentHits.length !== 1)
-    return;
-  const [botId, bot] = segmentHits[0];
-  const current = currentSessionOf(bot);
-  if (current === "")
-    return;
-  return { botId, botName: botNameOf(bot, botId), sessionId: current, matchedBy: "segments" };
-}
-
-// src/dsbot/identity.ts
-class IdentityResolver {
-  opts;
-  constructor(opts = {}) {
-    this.opts = opts;
-  }
-  statePath() {
-    return this.opts.botStatePath ?? defaultBotStatePath(this.opts.env, this.opts.home);
-  }
-  resolveReturnTarget(ref) {
-    const trimmed = (ref ?? "").trim();
-    if (trimmed === "")
-      return;
-    const state = readBotState(this.statePath());
-    if (state !== undefined) {
-      const lower = trimmed.toLowerCase();
-      for (const [id, bot] of Object.entries(state.bots)) {
-        const name = typeof bot?.name === "string" ? bot.name : "";
-        const role = typeof bot?.role === "string" ? bot.role : "";
-        const aliases = Array.isArray(bot?.aliases) ? bot.aliases : [];
-        const matches = id.toLowerCase() === lower || name.toLowerCase() === lower || role.toLowerCase() === lower || currentSessionOf(bot).toLowerCase() === lower || aliases.some((alias) => typeof alias === "string" && alias.toLowerCase() === lower);
-        if (matches) {
-          const idStr = typeof bot?.id === "string" ? bot.id : "";
-          const targetSession = currentSessionOf(bot) || idStr || id;
-          return { sessionId: targetSession, botName: name || id, botId: id };
-        }
-      }
-    }
-    if (trimmed.startsWith("session-"))
-      return { sessionId: trimmed };
-    return;
-  }
-  resolveDispatchingBot(sessionId) {
-    const found = resolveBotOfSession(sessionId, this.opts);
-    if (found === undefined)
-      return;
-    return { botId: found.botId, botName: found.botName };
-  }
-  resolveReceiptTarget(record) {
-    const ledgerId = typeof record?.dispatcherSessionId === "string" ? record.dispatcherSessionId : "";
-    const refValue = typeof record?.dispatcherRef === "string" ? record.dispatcherRef : "";
-    const legacyValue = typeof record?.dispatcherBotId === "string" ? record.dispatcherBotId : "";
-    const recordedBotId = refValue !== "" ? refValue : legacyValue;
-    if (recordedBotId !== "") {
-      const state = readBotState(this.statePath());
-      const bot = state?.bots[recordedBotId];
-      const current = currentSessionOf(bot);
-      if (bot !== undefined && typeof bot === "object" && current !== "") {
-        return {
-          sessionId: current,
-          botId: recordedBotId,
-          botName: botNameOf(bot, recordedBotId),
-          botKnown: true,
-          authoritative: true,
-          source: "bot-id"
-        };
-      }
-      return { sessionId: ledgerId, botId: recordedBotId, botKnown: true, authoritative: false, source: "bot-id" };
-    }
-    if (ledgerId === "")
-      return { sessionId: "", botKnown: false, authoritative: false, source: "legacy" };
-    const bySession = resolveBotOfSession(ledgerId, this.opts);
-    if (bySession === undefined)
-      return { sessionId: ledgerId, botKnown: false, authoritative: false, source: "legacy" };
-    return {
-      sessionId: bySession.sessionId,
-      botId: bySession.botId,
-      botName: bySession.botName,
-      botKnown: true,
-      authoritative: true,
-      source: bySession.matchedBy === "current" ? "current-session" : "segments"
-    };
-  }
-}
-function createIdentity(opts = {}) {
-  return new IdentityResolver(opts);
-}
-
-// src/dsbot/index.ts
-class WorksessionIdentityService extends Service {
-  impl = createIdentity();
-  constructor(ctx) {
-    super(ctx, WORKSESSION_IDENTITY_SERVICE);
-  }
-  resolveReturnTarget(ref) {
-    return this.impl.resolveReturnTarget(ref);
-  }
-  resolveDispatchingBot(sessionId) {
-    return this.impl.resolveDispatchingBot(sessionId);
-  }
-  resolveReceiptTarget(record) {
-    return this.impl.resolveReceiptTarget(record);
-  }
-}
-function dsbotIdentityAvailable(env = process.env, home = homedir5()) {
-  return readBotState(defaultBotStatePath(env, home)) !== undefined;
-}
-function installDsbotIdentity(ctx) {
-  try {
-    if (!dsbotIdentityAvailable())
-      return false;
-    const host = ctx;
-    if (typeof host.plugin !== "function")
-      return false;
-    host.plugin(WorksessionIdentityService);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // src/guards.ts
 var SHELL_TOOLS = new Set(["ops_bash", "pwsh", "bash"]);
 var MIN_FOREGROUND_SLEEP_SECONDS = 20;
@@ -3267,9 +3089,9 @@ function installToolGuards(ctx, deps = {}) {
 }
 
 // src/panel.ts
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { dirname as dirname5, join as join6 } from "node:path";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { dirname as dirname5, join as join5 } from "node:path";
 var PANEL_ROUTE = "/worksession-create/launch-options";
 var FALLBACK_PRESET_IDS = ["standard", "cordis", "chat", "ptc", "minimal"];
 var FALLBACK_PERMISSION = "danger-full-access";
@@ -3332,7 +3154,7 @@ function launchOptionsPath(env, home) {
   const override = env[LAUNCH_OPTIONS_ENV]?.trim();
   if (override)
     return override;
-  return join6(worksessionCreateDir(env, home), LAUNCH_OPTIONS_FILE);
+  return join5(worksessionCreateDir(env, home), LAUNCH_OPTIONS_FILE);
 }
 function asPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
@@ -3586,7 +3408,7 @@ function buildFields(current, template, candidates, modelState, hostDefaults) {
 }
 async function readSnapshot(host, extra = {}) {
   const env = process.env;
-  const home = homedir6();
+  const home = homedir4();
   const defaults = hostSourceOf(host);
   const current = loadLaunchConfig({ env, home, host: defaults });
   const template = hostInitialConfig(defaults);
@@ -3774,12 +3596,12 @@ async function readPatch(host, body) {
 }
 async function writePatch(host, patch) {
   const env = process.env;
-  const home = homedir6();
+  const home = homedir4();
   const defaults = hostSourceOf(host);
   const path = launchOptionsPath(env, home);
   const before = loadLaunchConfig({ env, home, host: defaults });
   const expected = validateLaunchConfig({ ...before, ...patch });
-  const next = rewriteFields(readFileSync3(path, "utf8"), patch);
+  const next = rewriteFields(readFileSync2(path, "utf8"), patch);
   writeAtomic(path, next.text);
   const after = loadLaunchConfig({ env, home, host: defaults });
   if (JSON.stringify(after) !== JSON.stringify(expected)) {
@@ -4033,7 +3855,6 @@ async function refreshCreateDescription(tool, ctx, state) {
 }
 function apply(ctx) {
   installToolGuards(ctx);
-  installDsbotIdentity(ctx);
   const services = resolveServices(ctx);
   const seen = preflight(services);
   const seenRead = preflightRead(services);
