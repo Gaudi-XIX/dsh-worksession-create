@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSBot identity",
+    "description": "Optional DSBot-only component: resolves Bot names/aliases and receipt targets when a DSBot bot state file is present; inert otherwise."
+  }
+}

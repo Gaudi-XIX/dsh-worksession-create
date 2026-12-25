@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-worksession-create",
+    "description": "Four workspace session tools for DSH: create, message, read back and ledger, with launch defaults and generic guards."
+  }
+}

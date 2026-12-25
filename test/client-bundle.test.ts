@@ -117,7 +117,7 @@ describe('dist/client.js', () => {
     const registrations: Registration[] = []
     loads[0].exports.apply?.(makeCtx(registrations))
 
-    expect(registrations.length).toBe(2)
+    expect(registrations.length).toBe(3)
     expect(registrations[0].name).toBe('plugins.bundle.config')
     expect(registrations[0].key).toBe('dsh-worksession-create')
     expect(registrations[1].name).toBe('plugins.row.config')
@@ -132,12 +132,16 @@ describe('dist/client.js', () => {
     expect(registrations[1].key).toBe(`dsh-worksession-create#${coreRowId}`)
     expect(registrations[1].key).toBe('dsh-worksession-create#worksession-create')
     expect(registrations[0].component).toBe(registrations[1].component)
+    expect(registrations[2].name).toBe('plugins.row.config')
+    expect(registrations[2].key).toBe('dsh-worksession-create#dsbot-identity')
+    expect(registrations[2].component).not.toBe(registrations[0].component)
 
     // 一条槽位注册抛错只跳过这一条，另一条照常。
     const survivor: Registration[] = []
     loads[0].exports.apply?.(makeCtx(survivor, { throwingSlots: ['plugins.bundle.config'] }))
-    expect(survivor.length).toBe(1)
+    expect(survivor.length).toBe(2)
     expect(survivor[0].name).toBe('plugins.row.config')
+    expect(survivor[1].name).toBe('plugins.row.config')
   })
 
   test('summary 视图返回 null，detail 与缺省 seat 返回非 null', () => {

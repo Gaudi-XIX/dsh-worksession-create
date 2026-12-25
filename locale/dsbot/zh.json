@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSBot 身份解析",
+    "description": "仅 DSBot 在场时挂载的可选组件：解析 Bot 名/别名与派单回执目标；没有 DSBot 时整块不挂载、不报错。"
+  }
+}

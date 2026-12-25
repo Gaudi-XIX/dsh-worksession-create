@@ -18,6 +18,23 @@ const ROW_SLOT = 'plugins.row.config'
 const BUNDLE_KEY = 'dsh-worksession-create'
 /** 行 id 是 cordis.patch.yml 里 insert 的 id（worksession-create），不是包名。 */
 const ROW_KEY = 'dsh-worksession-create#worksession-create'
+/** 独立可开关的 DSBot 身份行；给这一行单独登记详情，标题就可点开。 */
+const DSBOT_ROW_KEY = 'dsh-worksession-create#dsbot-identity'
+
+type ReactLike = { createElement: (type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]) => unknown }
+
+/** DSBot 身份行的详情页：说明挂载条件与关闭后的退化路径，不显示通用启动参数表单。 */
+function renderDsbotSeat(seat?: { view?: string } | null): unknown {
+  if (seat !== null && seat !== undefined && seat.view === 'summary') return null
+  const React = require('react') as ReactLike
+  return React.createElement(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 0' } },
+    React.createElement('p', null, '仅在 DSBot 在场时挂载 worksession-identity 服务：解析 Bot 名/别名与派单回执目标。'),
+    React.createElement('p', null, '没有读到 Bot 状态文件，或关掉本组件时，整块不挂载；核心只认显式 session id，不报错。'),
+    React.createElement('p', null, '通用防呆与四个会话工具属于核心行，不受本开关影响。'),
+  )
+}
 
 type SlotsLike = {
   inject?: (slotName: string, register: () => unknown) => unknown
@@ -32,12 +49,17 @@ function warn(message: unknown, error: unknown): void {
   }
 }
 
-function registerSlot(ctx: { slots?: SlotsLike } | null | undefined, slotName: string, key: string): void {
+function registerSlot(
+  ctx: { slots?: SlotsLike } | null | undefined,
+  slotName: string,
+  key: string,
+  component: unknown,
+): void {
   try {
     const slots = ctx?.slots
     if (slots === null || slots === undefined) return
     if (typeof slots.inject !== 'function' || typeof slots.register !== 'function') return
-    slots.inject(slotName, () => slots.register?.({ name: slotName, key, locale: LOCALE }, renderSeat))
+    slots.inject(slotName, () => slots.register?.({ name: slotName, key, locale: LOCALE }, component))
   } catch (error) {
     // 宿主不认识这个槽位时，注册抛错不能带走另一条注册。
     warn('槽位注册跳过 ' + slotName, error)
@@ -45,8 +67,9 @@ function registerSlot(ctx: { slots?: SlotsLike } | null | undefined, slotName: s
 }
 
 function registerAll(ctx: { slots?: SlotsLike } | null | undefined): void {
-  registerSlot(ctx, BUNDLE_SLOT, BUNDLE_KEY)
-  registerSlot(ctx, ROW_SLOT, ROW_KEY)
+  registerSlot(ctx, BUNDLE_SLOT, BUNDLE_KEY, renderSeat)
+  registerSlot(ctx, ROW_SLOT, ROW_KEY, renderSeat)
+  registerSlot(ctx, ROW_SLOT, DSBOT_ROW_KEY, renderDsbotSeat)
 }
 
 export function apply(ctx: ClientContext | null | undefined): void {

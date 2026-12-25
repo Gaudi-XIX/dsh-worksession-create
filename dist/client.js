@@ -311,26 +311,34 @@ var BUNDLE_SLOT = "plugins.bundle.config";
 var ROW_SLOT = "plugins.row.config";
 var BUNDLE_KEY = "dsh-worksession-create";
 var ROW_KEY = "dsh-worksession-create#worksession-create";
+var DSBOT_ROW_KEY = "dsh-worksession-create#dsbot-identity";
+function renderDsbotSeat(seat) {
+  if (seat !== null && seat !== undefined && seat.view === "summary")
+    return null;
+  const React = require("react");
+  return React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8, padding: "8px 0" } }, React.createElement("p", null, "仅在 DSBot 在场时挂载 worksession-identity 服务：解析 Bot 名/别名与派单回执目标。"), React.createElement("p", null, "没有读到 Bot 状态文件，或关掉本组件时，整块不挂载；核心只认显式 session id，不报错。"), React.createElement("p", null, "通用防呆与四个会话工具属于核心行，不受本开关影响。"));
+}
 function warn(message, error) {
   try {
     console.warn("[dsh-worksession-create] " + message, error);
   } catch {}
 }
-function registerSlot(ctx, slotName, key) {
+function registerSlot(ctx, slotName, key, component) {
   try {
     const slots = ctx?.slots;
     if (slots === null || slots === undefined)
       return;
     if (typeof slots.inject !== "function" || typeof slots.register !== "function")
       return;
-    slots.inject(slotName, () => slots.register?.({ name: slotName, key, locale: LOCALE }, renderSeat));
+    slots.inject(slotName, () => slots.register?.({ name: slotName, key, locale: LOCALE }, component));
   } catch (error) {
     warn("槽位注册跳过 " + slotName, error);
   }
 }
 function registerAll(ctx) {
-  registerSlot(ctx, BUNDLE_SLOT, BUNDLE_KEY);
-  registerSlot(ctx, ROW_SLOT, ROW_KEY);
+  registerSlot(ctx, BUNDLE_SLOT, BUNDLE_KEY, renderSeat);
+  registerSlot(ctx, ROW_SLOT, ROW_KEY, renderSeat);
+  registerSlot(ctx, ROW_SLOT, DSBOT_ROW_KEY, renderDsbotSeat);
 }
 function apply(ctx) {
   if (ctx === null || ctx === undefined)

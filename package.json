@@ -23,6 +23,8 @@
   "exports": {
     ".": "./index.js",
     "./dsbot": "./dist/dsbot.js",
+    "./dsbot/locale/*": "./locale/dsbot/*",
+    "./locale/*": "./locale/*",
     "./client": "./dist/client.js",
     "./package.json": "./package.json"
   },
@@ -30,6 +32,7 @@
     "index.js",
     "dist/dsbot.js",
     "dist/client.js",
+    "locale",
     "cordis.patch.yml",
     "README.md"
   ],

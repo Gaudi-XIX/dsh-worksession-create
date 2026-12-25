@@ -31,7 +31,20 @@ describe('同包独立 DSBot 身份行', () => {
       files: string[]
     }
     expect(pkg.exports['./dsbot']).toBe('./dist/dsbot.js')
+    expect(pkg.exports['./dsbot/locale/*']).toBe('./locale/dsbot/*')
     expect(pkg.files).toContain('dist/dsbot.js')
+    expect(pkg.files).toContain('locale')
+  })
+
+  test('两行各有独立 locale 简介；DSBot 行不复用核心简介', () => {
+    const coreZh = JSON.parse(read('locale/zh.json')) as { meta: { title: string; description: string } }
+    const dsbotZh = JSON.parse(read('locale/dsbot/zh.json')) as { meta: { title: string; description: string } }
+    const dsbotEn = JSON.parse(read('locale/dsbot/en.json')) as { meta: { title: string; description: string } }
+    expect(coreZh.meta.title).toBe('dsh-worksession-create')
+    expect(coreZh.meta.description).not.toContain('DSBot')
+    expect(dsbotZh.meta.title).toContain('DSBot')
+    expect(dsbotZh.meta.description).toContain('仅 DSBot 在场时')
+    expect(dsbotEn.meta.title).toBe('DSBot identity')
   })
 
   test('核心 apply 不自动挂载身份服务，由独立行负责', () => {

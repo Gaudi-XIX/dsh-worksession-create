@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-worksession-create",
+    "description": "给 DSH 加四个工作会话工具：派发、续投、读回与台账；内含启动参数配置与通用的在途派单防呆。"
+  }
+}
