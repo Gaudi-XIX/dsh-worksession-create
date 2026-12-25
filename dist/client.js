@@ -310,7 +310,7 @@ var LOCALE = "dsh-worksession-create";
 var BUNDLE_SLOT = "plugins.bundle.config";
 var ROW_SLOT = "plugins.row.config";
 var BUNDLE_KEY = "dsh-worksession-create";
-var ROW_KEY = "dsh-worksession-create#dsh-worksession-create";
+var ROW_KEY = "dsh-worksession-create#worksession-create";
 function warn(message, error) {
   try {
     console.warn("[dsh-worksession-create] " + message, error);

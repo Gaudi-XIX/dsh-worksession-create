@@ -16,7 +16,8 @@ const ROW_SLOT = 'plugins.row.config'
 
 /** 包详情页的槽位 key 是裸包名；插件列表行的 key 是 `<包名>#<row id>`。 */
 const BUNDLE_KEY = 'dsh-worksession-create'
-const ROW_KEY = 'dsh-worksession-create#dsh-worksession-create'
+/** 行 id 是 cordis.patch.yml 里 insert 的 id（worksession-create），不是包名。 */
+const ROW_KEY = 'dsh-worksession-create#worksession-create'
 
 type SlotsLike = {
   inject?: (slotName: string, register: () => unknown) => unknown

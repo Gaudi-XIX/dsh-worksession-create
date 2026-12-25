@@ -121,7 +121,12 @@ describe('dist/client.js', () => {
     expect(registrations[0].name).toBe('plugins.bundle.config')
     expect(registrations[0].key).toBe('dsh-worksession-create')
     expect(registrations[1].name).toBe('plugins.row.config')
-    expect(registrations[1].key).toBe('dsh-worksession-create#dsh-worksession-create')
+    // 键必须等于「包名#cordis.patch.yml 声明的行 id」；从 patch 读出来对，防止行 id 改名后再次漂移。
+    const patch = readFileSync(join(here, '..', 'cordis.patch.yml'), 'utf8')
+    const insertedIds = [...patch.matchAll(/^\s+-\s+id:\s*(\S+)\s*$/gm)].map(match => match[1])
+    expect(insertedIds).toEqual(['worksession-create'])
+    expect(registrations[1].key).toBe(`dsh-worksession-create#${insertedIds[0]}`)
+    expect(registrations[1].key).toBe('dsh-worksession-create#worksession-create')
     expect(registrations[0].component).toBe(registrations[1].component)
 
     // 一条槽位注册抛错只跳过这一条，另一条照常。
