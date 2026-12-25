@@ -5,13 +5,15 @@ import { Service } from '@deepseek-ai/cordis'
 import { homedir } from 'node:os'
 import { defaultBotStatePath, readBotState } from '../bot-state'
 import {
-  WORKSESSION_IDENTITY_SERVICE,
   type DispatchRecord,
   type HostCtx,
   type ReceiptTarget,
   type WorksessionIdentity,
 } from '../core'
 import { createIdentity } from './identity'
+
+/** 与核心的 WORKSESSION_IDENTITY_SERVICE 逐字一致；本文件独立构建，不能运行时 import 核心。 */
+export const WORKSESSION_IDENTITY_SERVICE = 'worksession-identity'
 
 export class WorksessionIdentityService extends Service implements WorksessionIdentity {
   private readonly impl = createIdentity()

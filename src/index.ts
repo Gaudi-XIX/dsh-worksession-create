@@ -5,7 +5,6 @@
 // 让整棵插件树加载失败，preflight 那句可读报错就永远不会被执行。
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { installAutoResume } from './autoresume'
-import { installDsbotIdentity } from './dsbot'
 import { installToolGuards } from './guards'
 import { installPanel } from './panel'
 import {
@@ -160,8 +159,8 @@ async function refreshCreateDescription(
 export function apply(ctx: HostCtx): void {
   // 通用防呆：任何派过工作会话的调用方会话都受保护（只看本插件台账，不读外部身份文件）。
   installToolGuards(ctx)
-  // 可选 DSBot 身份子模块：本机有 DSBot 状态才挂 `worksession-identity`，没有则核心走通用路径。
-  installDsbotIdentity(ctx)
+  // DSBot 身份解析由同包独立行 `dsh-worksession-create/dsbot` 挂载，可在插件页单独开关；
+  // 核心只惰性 `ctx.get('worksession-identity')`，不主动挂载。
 
   // 启动日志只报「加载那一刻看到了什么」——纯诊断信息。
   // 工具执行路径**不**复用这里的结果：本插件只 inject `tools`，宿主不会为另外几个服务等待就绪

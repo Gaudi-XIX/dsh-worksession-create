@@ -22,17 +22,20 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./dsbot": "./dist/dsbot.js",
     "./client": "./dist/client.js",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "dist/dsbot.js",
     "dist/client.js",
     "cordis.patch.yml",
     "README.md"
   ],
   "scripts": {
-    "build": "bun build src/index.ts --target=node --format=esm --outfile=index.js --external @deepseek-ai/dsh-tools --external @deepseek-ai/cordis",
+    "build": "bun build src/index.ts --target=node --format=esm --outfile=index.js --external @deepseek-ai/dsh-tools --external @deepseek-ai/cordis && bun run build:dsbot",
+    "build:dsbot": "bun build src/dsbot/entry.ts --target=node --format=esm --outfile=dist/dsbot.js --external @deepseek-ai/cordis",
     "build:client": "bun scripts/build-client.mjs",
     "test": "bun test"
   },

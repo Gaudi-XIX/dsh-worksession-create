@@ -1,4 +1,8 @@
-# Mounts the host half of this plugin: four tools — create_session, session_message, read_session_transcript, list_dispatched_sessions.
+# Core row: four tools — create_session, session_message, read_session_transcript, list_dispatched_sessions.
+# Optional row: DSBot identity service (Bot name/alias resolution and receipt target).
+# Both resolve as self-references of this bundle package; the optional row has its own toggle in Plugins.
 - insert:
     - id: worksession-create
       name: dsh-worksession-create
+    - id: dsbot-identity
+      name: dsh-worksession-create/dsbot

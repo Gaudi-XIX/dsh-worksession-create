@@ -123,9 +123,13 @@ describe('dist/client.js', () => {
     expect(registrations[1].name).toBe('plugins.row.config')
     // 键必须等于「包名#cordis.patch.yml 声明的行 id」；从 patch 读出来对，防止行 id 改名后再次漂移。
     const patch = readFileSync(join(here, '..', 'cordis.patch.yml'), 'utf8')
-    const insertedIds = [...patch.matchAll(/^\s+-\s+id:\s*(\S+)\s*$/gm)].map(match => match[1])
-    expect(insertedIds).toEqual(['worksession-create'])
-    expect(registrations[1].key).toBe(`dsh-worksession-create#${insertedIds[0]}`)
+    const rows = [...patch.matchAll(/^\s+-\s+id:\s*(\S+)\s*\n\s+name:\s*(\S+)/gm)].map(match => [match[1], match[2]])
+    expect(rows).toEqual([
+      ['worksession-create', 'dsh-worksession-create'],
+      ['dsbot-identity', 'dsh-worksession-create/dsbot'],
+    ])
+    const coreRowId = rows.find(([, name]) => name === 'dsh-worksession-create')?.[0]
+    expect(registrations[1].key).toBe(`dsh-worksession-create#${coreRowId}`)
     expect(registrations[1].key).toBe('dsh-worksession-create#worksession-create')
     expect(registrations[0].component).toBe(registrations[1].component)
 
