@@ -29,11 +29,10 @@
     "index.js",
     "dist/client.js",
     "cordis.patch.yml",
-    "README.md",
-    "CHANGELOG.md"
+    "README.md"
   ],
   "scripts": {
-    "build": "bun build src/index.ts --target=node --format=esm --outfile=index.js --external @deepseek-ai/dsh-tools",
+    "build": "bun build src/index.ts --target=node --format=esm --outfile=index.js --external @deepseek-ai/dsh-tools --external @deepseek-ai/cordis",
     "build:client": "bun scripts/build-client.mjs",
     "test": "bun test"
   },

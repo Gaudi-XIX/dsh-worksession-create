@@ -2807,10 +2807,463 @@ function installAutoResume(ctx, opts = {}) {
   attempt(0);
 }
 
-// src/panel.ts
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
+// src/dsbot/index.ts
+import { Service } from "@deepseek-ai/cordis";
+import { homedir as homedir5 } from "node:os";
+
+// src/bot-state.ts
+import { readFileSync as readFileSync2 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { dirname as dirname5, join as join5 } from "node:path";
+import { join as join5 } from "node:path";
+function defaultBotStatePath(env = process.env, home = homedir4()) {
+  const explicit = (env.DSH_BOT_STATE_PATH ?? "").trim();
+  if (explicit !== "")
+    return explicit;
+  const root = (env.DSH_HOME ?? "").trim() || join5(home, ".dsh");
+  return join5(root, "bot", "state.json");
+}
+function readBotState(path) {
+  try {
+    const raw = readFileSync2(path, "utf8");
+    const parsed = JSON.parse(raw);
+    const bots = parsed?.bots;
+    if (typeof bots !== "object" || bots === null || Array.isArray(bots))
+      return;
+    return { bots };
+  } catch {
+    return;
+  }
+}
+function currentSessionOf(bot) {
+  const sessionId = bot?.sessionId;
+  return typeof sessionId === "string" ? sessionId : "";
+}
+function botNameOf(bot, fallbackId) {
+  const name = bot?.name;
+  return typeof name === "string" && name !== "" ? name : fallbackId;
+}
+function loadBotState(opts) {
+  return readBotState(opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home));
+}
+function resolveBotOfSession(sessionId, opts = {}) {
+  const wanted = (sessionId ?? "").trim();
+  if (wanted === "")
+    return;
+  const state = loadBotState(opts);
+  if (state === undefined)
+    return;
+  const bots = Object.entries(state.bots).filter(([, bot2]) => typeof bot2 === "object" && bot2 !== null);
+  for (const [botId2, bot2] of bots) {
+    if (currentSessionOf(bot2) === wanted) {
+      return { botId: botId2, botName: botNameOf(bot2, botId2), sessionId: wanted, matchedBy: "current" };
+    }
+  }
+  const segmentHits = [];
+  for (const [botId2, bot2] of bots) {
+    const segments = Array.isArray(bot2.segments) ? bot2.segments : [];
+    const hit = segments.some((segment) => typeof segment === "object" && segment !== null && segment.sessionId === wanted);
+    if (hit)
+      segmentHits.push([botId2, bot2]);
+  }
+  if (segmentHits.length !== 1)
+    return;
+  const [botId, bot] = segmentHits[0];
+  const current = currentSessionOf(bot);
+  if (current === "")
+    return;
+  return { botId, botName: botNameOf(bot, botId), sessionId: current, matchedBy: "segments" };
+}
+
+// src/dsbot/identity.ts
+class IdentityResolver {
+  opts;
+  constructor(opts = {}) {
+    this.opts = opts;
+  }
+  statePath() {
+    return this.opts.botStatePath ?? defaultBotStatePath(this.opts.env, this.opts.home);
+  }
+  resolveReturnTarget(ref) {
+    const trimmed = (ref ?? "").trim();
+    if (trimmed === "")
+      return;
+    const state = readBotState(this.statePath());
+    if (state !== undefined) {
+      const lower = trimmed.toLowerCase();
+      for (const [id, bot] of Object.entries(state.bots)) {
+        const name = typeof bot?.name === "string" ? bot.name : "";
+        const role = typeof bot?.role === "string" ? bot.role : "";
+        const aliases = Array.isArray(bot?.aliases) ? bot.aliases : [];
+        const matches = id.toLowerCase() === lower || name.toLowerCase() === lower || role.toLowerCase() === lower || currentSessionOf(bot).toLowerCase() === lower || aliases.some((alias) => typeof alias === "string" && alias.toLowerCase() === lower);
+        if (matches) {
+          const idStr = typeof bot?.id === "string" ? bot.id : "";
+          const targetSession = currentSessionOf(bot) || idStr || id;
+          return { sessionId: targetSession, botName: name || id, botId: id };
+        }
+      }
+    }
+    if (trimmed.startsWith("session-"))
+      return { sessionId: trimmed };
+    return;
+  }
+  resolveDispatchingBot(sessionId) {
+    const found = resolveBotOfSession(sessionId, this.opts);
+    if (found === undefined)
+      return;
+    return { botId: found.botId, botName: found.botName };
+  }
+  resolveReceiptTarget(record) {
+    const ledgerId = typeof record?.dispatcherSessionId === "string" ? record.dispatcherSessionId : "";
+    const refValue = typeof record?.dispatcherRef === "string" ? record.dispatcherRef : "";
+    const legacyValue = typeof record?.dispatcherBotId === "string" ? record.dispatcherBotId : "";
+    const recordedBotId = refValue !== "" ? refValue : legacyValue;
+    if (recordedBotId !== "") {
+      const state = readBotState(this.statePath());
+      const bot = state?.bots[recordedBotId];
+      const current = currentSessionOf(bot);
+      if (bot !== undefined && typeof bot === "object" && current !== "") {
+        return {
+          sessionId: current,
+          botId: recordedBotId,
+          botName: botNameOf(bot, recordedBotId),
+          botKnown: true,
+          authoritative: true,
+          source: "bot-id"
+        };
+      }
+      return { sessionId: ledgerId, botId: recordedBotId, botKnown: true, authoritative: false, source: "bot-id" };
+    }
+    if (ledgerId === "")
+      return { sessionId: "", botKnown: false, authoritative: false, source: "legacy" };
+    const bySession = resolveBotOfSession(ledgerId, this.opts);
+    if (bySession === undefined)
+      return { sessionId: ledgerId, botKnown: false, authoritative: false, source: "legacy" };
+    return {
+      sessionId: bySession.sessionId,
+      botId: bySession.botId,
+      botName: bySession.botName,
+      botKnown: true,
+      authoritative: true,
+      source: bySession.matchedBy === "current" ? "current-session" : "segments"
+    };
+  }
+}
+function createIdentity(opts = {}) {
+  return new IdentityResolver(opts);
+}
+
+// src/dsbot/index.ts
+class WorksessionIdentityService extends Service {
+  impl = createIdentity();
+  constructor(ctx) {
+    super(ctx, WORKSESSION_IDENTITY_SERVICE);
+  }
+  resolveReturnTarget(ref) {
+    return this.impl.resolveReturnTarget(ref);
+  }
+  resolveDispatchingBot(sessionId) {
+    return this.impl.resolveDispatchingBot(sessionId);
+  }
+  resolveReceiptTarget(record) {
+    return this.impl.resolveReceiptTarget(record);
+  }
+}
+function dsbotIdentityAvailable(env = process.env, home = homedir5()) {
+  return readBotState(defaultBotStatePath(env, home)) !== undefined;
+}
+function installDsbotIdentity(ctx) {
+  try {
+    if (!dsbotIdentityAvailable())
+      return false;
+    const host = ctx;
+    if (typeof host.plugin !== "function")
+      return false;
+    host.plugin(WorksessionIdentityService);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// src/guards.ts
+var SHELL_TOOLS = new Set(["ops_bash", "pwsh", "bash"]);
+var MIN_FOREGROUND_SLEEP_SECONDS = 20;
+var READ_THROTTLE_WINDOW_MS = 10 * 60 * 1000;
+var SCHEDULE_GUARD_WINDOW_MS = 10 * 60 * 1000;
+var THROTTLE_NOTICE_KIND = "IN_FLIGHT_READ_THROTTLED";
+var SCHEDULE_GUARD_KIND = "IN_FLIGHT_SCHEDULE_TIMER";
+var FOREGROUND_SLEEP_KIND = "IN_FLIGHT_FOREGROUND_SLEEP";
+var SLEEP_UNIT_SECONDS = { "": 1, s: 1, m: 60, h: 3600, d: 86400 };
+function parseGnuSleepToken(token) {
+  const m = /^([0-9]*\.?[0-9]+)([smhd]?)$/i.exec(token.trim());
+  if (m === null)
+    return;
+  const value = Number(m[1]);
+  if (!Number.isFinite(value) || value < 0)
+    return;
+  const unit = SLEEP_UNIT_SECONDS[(m[2] ?? "").toLowerCase()];
+  if (unit === undefined)
+    return;
+  return value * unit;
+}
+function parseStartSleepArgs(args) {
+  const ms = /(?:-milliseconds|-ms|-m)\s+([0-9]*\.?[0-9]+)/i.exec(args);
+  if (ms !== null) {
+    const value = Number(ms[1]);
+    return Number.isFinite(value) ? value / 1000 : undefined;
+  }
+  const sec = /(?:-seconds|-s)\s+([0-9]*\.?[0-9]+)/i.exec(args);
+  if (sec !== null) {
+    const value = Number(sec[1]);
+    return Number.isFinite(value) ? value : undefined;
+  }
+  const positional = /^\s*([0-9]*\.?[0-9]+)/.exec(args);
+  if (positional !== null) {
+    const value = Number(positional[1]);
+    return Number.isFinite(value) ? value : undefined;
+  }
+  return;
+}
+function scanLongSleeps(command, thresholdSeconds = MIN_FOREGROUND_SLEEP_SECONDS) {
+  const hits = [];
+  if (typeof command !== "string" || command.trim() === "")
+    return hits;
+  for (const match of command.matchAll(/\bstart-sleep\b([^\n;&|]*)/gi)) {
+    const seconds = parseStartSleepArgs(match[1] ?? "");
+    if (seconds !== undefined && seconds >= thresholdSeconds) {
+      hits.push({ seconds, kind: "start-sleep", snippet: (match[0] ?? "").trim() });
+    }
+  }
+  for (const match of command.matchAll(/(?<![\w-])sleep\b([^\n;&|]*)/gi)) {
+    const args = match[1] ?? "";
+    for (const token of args.split(/\s+/)) {
+      const seconds = parseGnuSleepToken(token);
+      if (seconds === undefined)
+        continue;
+      if (seconds >= thresholdSeconds) {
+        hits.push({ seconds, kind: "sleep", snippet: `sleep ${token}`.trim() });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+function findLongSleep(command, thresholdSeconds = MIN_FOREGROUND_SLEEP_SECONDS) {
+  return scanLongSleeps(command, thresholdSeconds)[0];
+}
+
+class ReadThrottle {
+  windowMs;
+  now;
+  last = new Map;
+  constructor(windowMs = READ_THROTTLE_WINDOW_MS, now = Date.now) {
+    this.windowMs = windowMs;
+    this.now = now;
+  }
+  check(key) {
+    const at = this.now();
+    const previous = this.last.get(key);
+    if (previous !== undefined && at - previous < this.windowMs)
+      return { allow: false, lastAt: previous };
+    this.last.set(key, at);
+    return { allow: true };
+  }
+  peek(key) {
+    return this.last.get(key);
+  }
+  reset() {
+    this.last.clear();
+  }
+}
+function parseDtstart(rrule) {
+  const m = /DTSTART[^:\n]*:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)/i.exec(rrule);
+  if (m === null)
+    return;
+  const [year, month, day, hour, minute, second] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(Number);
+  const base = Date.UTC(year, month - 1, day, hour, minute, second);
+  if (!Number.isFinite(base))
+    return;
+  return m[7].toUpperCase() === "Z" ? base : base - 8 * 60 * 60 * 1000;
+}
+function freqOf(rrule) {
+  const m = /FREQ=([A-Z]+)/i.exec(rrule);
+  return m === null ? "" : (m[1] ?? "").toUpperCase();
+}
+function scheduleVerdict(args, now, windowMs = SCHEDULE_GUARD_WINDOW_MS) {
+  if (args?.target === "new_once" || args?.target === "new")
+    return { deny: false };
+  const rrule = typeof args.rrule === "string" ? args.rrule : "";
+  if (rrule.trim() === "")
+    return { deny: false };
+  const freq = freqOf(rrule);
+  const highFrequency = freq === "SECONDLY" || freq === "MINUTELY";
+  const dtstart = parseDtstart(rrule);
+  const soon = dtstart !== undefined && dtstart <= now + windowMs;
+  if (!highFrequency && !soon)
+    return { deny: false };
+  const why = highFrequency ? `是一条高频规则（FREQ=${freq}），几分钟内就会再触发` : "下一次触发在 10 分钟内";
+  return {
+    deny: true,
+    reason: `工具调用被拦下：本会话还有在途派单，而这条 this_session 定时器${why}，等于用定时器轮询回执；` + "回执会在派出的会话跑完时自动到达，可以改为：结束本轮等回执（没有在途派单时，用户明确要的定时任务照常可建）。"
+  };
+}
+var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function controllerOf(ctx) {
+  if (ctx.sessionController !== undefined)
+    return ctx.sessionController;
+  return ctx.get?.("sessionController");
+}
+async function targetRunning(ctx, sessionId) {
+  const controller = controllerOf(ctx);
+  if (typeof controller?.resolveAgent !== "function")
+    return false;
+  try {
+    const resolved = await controller.resolveAgent(sessionId);
+    return isRecord(resolved) && !("error" in resolved) && isRecord(resolved.agent) && resolved.agent.status === "running";
+  } catch {
+    return false;
+  }
+}
+async function runningInFlightDispatches(ctx, callerSessionId, opts) {
+  let records;
+  try {
+    records = await readLedger(opts.ledgerPath ?? defaultLedgerPath());
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const record of records) {
+    if (record.dispatcherSessionId !== callerSessionId)
+      continue;
+    if (typeof record.notifiedAt === "number")
+      continue;
+    if (await targetRunning(ctx, record.sessionId))
+      out.push(record);
+  }
+  return out;
+}
+function sleepRefusal(hit, thresholdSeconds) {
+  const seconds = Number.isInteger(hit.seconds) ? String(hit.seconds) : hit.seconds.toFixed(1);
+  return `工具调用被拦下：本会话还有在途派单，而这条命令会在前台等待 ${seconds} 秒（≥${thresholdSeconds} 秒），只会占用当前这一轮；` + "可以改为：① 先结束本轮等回执（派出的会话跑完时回执会自动到达）；" + "② 本机长任务用 run_in_background 启动，再用 job_output({wait:true}) 收口；" + "③ 确实要同步等待，就先等在途派单结束或取消它。命令没有执行。";
+}
+function readThrottleNotice(target) {
+  return `工具调用被拦下：目标会话 ${target} 仍在运行、这一单还没收到终态回执，且 10 分钟内已经读过一次；` + "回执会在它跑完时自动到达，可以改为：结束本轮等回执；用户明确要求看全文时，用 read_session_transcript 并带上 full: true。";
+}
+function listThrottleNotice() {
+  return "工具调用被拦下：本会话还有在途派单、还没收到终态回执，且 10 分钟内已经列过一次；" + "回执会自动到达，可以改为：结束本轮等回执；用户明确要求时，用 list_dispatched_sessions 并带上 full: true。";
+}
+function installToolGuards(ctx, deps = {}) {
+  const on = ctx.on;
+  if (typeof on !== "function")
+    return;
+  const now = deps.now ?? (() => Date.now());
+  const threshold = deps.sleepThresholdSeconds ?? MIN_FOREGROUND_SLEEP_SECONDS;
+  const throttle = deps.throttle ?? new ReadThrottle(deps.readWindowMs ?? READ_THROTTLE_WINDOW_MS, now);
+  const ledgerOpts = { ledgerPath: deps.ledgerPath };
+  const GUARDED_TOOLS = new Set([
+    ...SHELL_TOOLS,
+    "schedule_create",
+    "read_session_transcript",
+    "list_dispatched_sessions"
+  ]);
+  on.call(ctx, "tools/pre-execute", async (exec, next) => {
+    try {
+      const toolName = typeof exec?.name === "string" ? exec.name : "";
+      if (!GUARDED_TOOLS.has(toolName))
+        return next();
+      const caller = dispatcherSessionOf(exec);
+      if (caller === undefined)
+        return next();
+      if (SHELL_TOOLS.has(toolName)) {
+        const args = isRecord(exec.arguments) ? exec.arguments : undefined;
+        if (args === undefined)
+          return next();
+        if (typeof args.script_path === "string" && args.script_path.trim() !== "")
+          return next();
+        if (typeof args.command !== "string")
+          return next();
+        const hit = findLongSleep(args.command, threshold);
+        if (hit === undefined)
+          return next();
+        const running = await runningInFlightDispatches(ctx, caller, ledgerOpts);
+        if (running.length === 0)
+          return next();
+        const denial = {
+          kind: "deny",
+          reason: sleepRefusal(hit, threshold),
+          info: { name: FOREGROUND_SLEEP_KIND, code: FOREGROUND_SLEEP_KIND, seconds: hit.seconds }
+        };
+        return denial;
+      }
+      if (toolName === "schedule_create") {
+        const running = await runningInFlightDispatches(ctx, caller, ledgerOpts);
+        if (running.length === 0)
+          return next();
+        const verdict = scheduleVerdict(isRecord(exec.arguments) ? exec.arguments : {}, now(), deps.scheduleWindowMs ?? SCHEDULE_GUARD_WINDOW_MS);
+        if (!verdict.deny)
+          return next();
+        const denial = {
+          kind: "deny",
+          reason: verdict.reason,
+          info: { name: SCHEDULE_GUARD_KIND, code: SCHEDULE_GUARD_KIND }
+        };
+        return denial;
+      }
+      if (toolName === "read_session_transcript") {
+        const args = isRecord(exec.arguments) ? exec.arguments : {};
+        if (args.full === true)
+          return next();
+        const target = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
+        if (target === "")
+          return next();
+        let record;
+        try {
+          record = (await readLedger(ledgerOpts.ledgerPath ?? defaultLedgerPath())).find((item) => item.sessionId === target);
+        } catch {
+          return next();
+        }
+        if (record === undefined || typeof record.notifiedAt === "number")
+          return next();
+        if (!await targetRunning(ctx, target))
+          return next();
+        const decision = throttle.check(`read|${caller}|${target}`);
+        if (decision.allow)
+          return next();
+        const denial = {
+          kind: "deny",
+          reason: readThrottleNotice(target),
+          info: { name: THROTTLE_NOTICE_KIND, code: THROTTLE_NOTICE_KIND, lastReadAt: decision.lastAt }
+        };
+        return denial;
+      }
+      if (toolName === "list_dispatched_sessions") {
+        const args = isRecord(exec.arguments) ? exec.arguments : {};
+        if (args.full === true)
+          return next();
+        const running = await runningInFlightDispatches(ctx, caller, ledgerOpts);
+        if (running.length === 0)
+          return next();
+        const decision = throttle.check(`list|${caller}`);
+        if (decision.allow)
+          return next();
+        const denial = {
+          kind: "deny",
+          reason: listThrottleNotice(),
+          info: { name: THROTTLE_NOTICE_KIND, code: THROTTLE_NOTICE_KIND, lastReadAt: decision.lastAt }
+        };
+        return denial;
+      }
+      return next();
+    } catch {
+      return next();
+    }
+  });
+}
+
+// src/panel.ts
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { dirname as dirname5, join as join6 } from "node:path";
 var PANEL_ROUTE = "/worksession-create/launch-options";
 var FALLBACK_PRESET_IDS = ["standard", "cordis", "chat", "ptc", "minimal"];
 var FALLBACK_PERMISSION = "danger-full-access";
@@ -2873,7 +3326,7 @@ function launchOptionsPath(env, home) {
   const override = env[LAUNCH_OPTIONS_ENV]?.trim();
   if (override)
     return override;
-  return join5(worksessionCreateDir(env, home), LAUNCH_OPTIONS_FILE);
+  return join6(worksessionCreateDir(env, home), LAUNCH_OPTIONS_FILE);
 }
 function asPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
@@ -3127,7 +3580,7 @@ function buildFields(current, template, candidates, modelState, hostDefaults) {
 }
 async function readSnapshot(host, extra = {}) {
   const env = process.env;
-  const home = homedir4();
+  const home = homedir6();
   const defaults = hostSourceOf(host);
   const current = loadLaunchConfig({ env, home, host: defaults });
   const template = hostInitialConfig(defaults);
@@ -3315,12 +3768,12 @@ async function readPatch(host, body) {
 }
 async function writePatch(host, patch) {
   const env = process.env;
-  const home = homedir4();
+  const home = homedir6();
   const defaults = hostSourceOf(host);
   const path = launchOptionsPath(env, home);
   const before = loadLaunchConfig({ env, home, host: defaults });
   const expected = validateLaunchConfig({ ...before, ...patch });
-  const next = rewriteFields(readFileSync2(path, "utf8"), patch);
+  const next = rewriteFields(readFileSync3(path, "utf8"), patch);
   writeAtomic(path, next.text);
   const after = loadLaunchConfig({ env, home, host: defaults });
   if (JSON.stringify(after) !== JSON.stringify(expected)) {
@@ -3573,6 +4026,8 @@ async function refreshCreateDescription(tool, ctx, state) {
   } catch {}
 }
 function apply(ctx) {
+  installToolGuards(ctx);
+  installDsbotIdentity(ctx);
   const services = resolveServices(ctx);
   const seen = preflight(services);
   const seenRead = preflightRead(services);

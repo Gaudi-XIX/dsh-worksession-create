@@ -10,6 +10,7 @@
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
+      "@deepseek-ai/cordis": ["./test/stubs/cordis.ts"],
       "@deepseek-ai/dsh-tools": ["./test/stubs/dsh-tools.ts"]
     }
   },
