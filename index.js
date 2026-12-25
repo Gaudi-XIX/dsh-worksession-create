@@ -3109,9 +3109,15 @@ function scheduleVerdict(args, now, windowMs = SCHEDULE_GUARD_WINDOW_MS) {
 }
 var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function controllerOf(ctx) {
-  if (ctx.sessionController !== undefined)
-    return ctx.sessionController;
-  return ctx.get?.("sessionController");
+  try {
+    if (ctx.sessionController !== undefined && ctx.sessionController !== null)
+      return ctx.sessionController;
+  } catch {}
+  try {
+    return ctx.get?.("sessionController");
+  } catch {
+    return;
+  }
 }
 async function targetRunning(ctx, sessionId) {
   const controller = controllerOf(ctx);

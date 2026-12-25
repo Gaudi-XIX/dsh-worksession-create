@@ -204,8 +204,16 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function controllerOf(ctx: HostCtx): HostCtx['sessionController'] {
-  if (ctx.sessionController !== undefined) return ctx.sessionController
-  return ctx.get?.('sessionController') as HostCtx['sessionController']
+  try {
+    if (ctx.sessionController !== undefined && ctx.sessionController !== null) return ctx.sessionController
+  } catch {
+    /* 真实 cordis 上下文对未 inject 的属性直接访问会抛错，改走 ctx.get */
+  }
+  try {
+    return ctx.get?.('sessionController') as HostCtx['sessionController']
+  } catch {
+    return undefined
+  }
 }
 
 async function targetRunning(ctx: HostCtx, sessionId: string): Promise<boolean> {

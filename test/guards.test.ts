@@ -167,6 +167,37 @@ describe('pre-execute：前台长 sleep 只拦有在途派单的调用方会话'
     const env = await makeEnv([rec('session-target-6', MAIN)], { 'session-target-6': 'running' })
     expect((await env.invoke('ops_bash', { command: 'sleep 240', script_path: '/tmp/x.sh' })).allowed).toBe(true)
   })
+
+  test('真实 cordis 形状：直接读 ctx.sessionController 抛错时改走 ctx.get，仍能拦下', async () => {
+    envSeq += 1
+    const ledgerPath = join(TMP_ROOT, `ledger-${envSeq}.jsonl`)
+    await writeFile(ledgerPath, JSON.stringify(rec('session-target-7', MAIN)) + '\n', 'utf8')
+    const handlers = new Map<string, (exec: unknown, next: () => unknown) => unknown>()
+    const controller = {
+      async resolveAgent(sessionId: string) {
+        return { agent: { session: { id: sessionId, seq: 42 }, status: 'running' } }
+      },
+    }
+    const ctx = {
+      get(name: string) {
+        return name === 'sessionController' ? controller : undefined
+      },
+      get sessionController(): never {
+        throw new Error('cannot get property "sessionController" without inject')
+      },
+      on(name: string, handler: (exec: unknown, next: () => unknown) => unknown) {
+        handlers.set(name, handler)
+      },
+    }
+    installToolGuards(ctx as never, { ledgerPath })
+    const handler = handlers.get('tools/pre-execute')
+    if (handler === undefined) throw new Error('no handler')
+    const result = await handler(
+      { name: 'ops_bash', arguments: { command: 'sleep 240' }, agent: { session: { id: MAIN } } },
+      () => ({ kind: 'allow' }),
+    )
+    expect((result as { kind: string }).kind).toBe('deny')
+  })
 })
 
 describe('在途转录/台账限流', () => {
