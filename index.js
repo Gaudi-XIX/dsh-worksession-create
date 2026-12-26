@@ -2809,12 +2809,15 @@ function installAutoResume(ctx, opts = {}) {
 
 // src/guards.ts
 var SHELL_TOOLS = new Set(["ops_bash", "pwsh", "bash"]);
+var TERMINAL_TOOLS = new Set(["terminal_open", "terminal_send"]);
 var MIN_FOREGROUND_SLEEP_SECONDS = 20;
 var READ_THROTTLE_WINDOW_MS = 10 * 60 * 1000;
 var SCHEDULE_GUARD_WINDOW_MS = 10 * 60 * 1000;
 var THROTTLE_NOTICE_KIND = "IN_FLIGHT_READ_THROTTLED";
 var SCHEDULE_GUARD_KIND = "IN_FLIGHT_SCHEDULE_TIMER";
-var FOREGROUND_SLEEP_KIND = "IN_FLIGHT_FOREGROUND_SLEEP";
+var NON_WORK_BACKGROUND_KIND = "NON_WORK_BACKGROUND_TASK";
+var NON_WORK_TERMINAL_KIND = "NON_WORK_TERMINAL";
+var NON_WORK_FOREGROUND_SLEEP_KIND = "NON_WORK_FOREGROUND_SLEEP";
 var SLEEP_UNIT_SECONDS = { "": 1, s: 1, m: 60, h: 3600, d: 86400 };
 function parseGnuSleepToken(token) {
   const m = /^([0-9]*\.?[0-9]+)([smhd]?)$/i.exec(token.trim());
@@ -2952,6 +2955,128 @@ async function targetRunning(ctx, sessionId) {
     return false;
   }
 }
+var SUBAGENTS_SERVICE = "subagents";
+function subagentsOf(ctx) {
+  try {
+    const direct = ctx?.[SUBAGENTS_SERVICE];
+    if (direct !== undefined && direct !== null)
+      return direct;
+  } catch {}
+  try {
+    const viaGet = ctx?.get?.(SUBAGENTS_SERVICE);
+    if (viaGet !== undefined && viaGet !== null)
+      return viaGet;
+  } catch {}
+  return;
+}
+async function subagentRootOf(ctx, agent) {
+  const service = subagentsOf(ctx);
+  if (typeof service?.rootOf !== "function")
+    return;
+  try {
+    return await Promise.resolve(service.rootOf(agent));
+  } catch {
+    return;
+  }
+}
+function sessionIdOf(value) {
+  if (typeof value === "string") {
+    const id = value.trim();
+    return id === "" ? undefined : id;
+  }
+  if (!isRecord(value))
+    return;
+  for (const candidate of [value.id, isRecord(value.session) ? value.session.id : undefined]) {
+    if (typeof candidate === "string" && candidate.trim() !== "")
+      return candidate.trim();
+  }
+  return;
+}
+function sessionHeaderOf(agent) {
+  if (!isRecord(agent))
+    return;
+  try {
+    const session = isRecord(agent.session) ? agent.session : undefined;
+    const header = session?.header ?? agent.header;
+    return isRecord(header) ? header : undefined;
+  } catch {
+    return;
+  }
+}
+function subagentParentOf(agent) {
+  const header = sessionHeaderOf(agent);
+  if (header === undefined || header.origin !== "subagent")
+    return;
+  const parent = header.parentSession;
+  if (typeof parent === "string" && parent.trim() !== "")
+    return parent.trim();
+  return;
+}
+function liveAgentOf(ctx, sessionId) {
+  try {
+    const direct = ctx?.agents;
+    const get = direct?.get;
+    if (typeof get === "function")
+      return get.call(direct, sessionId);
+  } catch {}
+  try {
+    const service = ctx?.get?.("agents");
+    const get = service?.get;
+    if (typeof get === "function")
+      return get.call(service, sessionId);
+  } catch {}
+  return;
+}
+async function parentAgentOf(ctx, parentSessionId) {
+  const live = liveAgentOf(ctx, parentSessionId);
+  if (live !== undefined && live !== null)
+    return live;
+  const controller = controllerOf(ctx);
+  if (typeof controller?.resolveAgent !== "function")
+    return;
+  try {
+    const resolved = await controller.resolveAgent(parentSessionId);
+    if (isRecord(resolved) && !("error" in resolved) && isRecord(resolved.agent))
+      return resolved.agent;
+  } catch {}
+  return;
+}
+async function workSessionViewOf(ctx, exec, opts = {}) {
+  const callerSessionId = dispatcherSessionOf(exec);
+  if (callerSessionId === undefined)
+    return { isWorkSession: false, via: "none" };
+  let records;
+  try {
+    records = await readLedger(opts.ledgerPath ?? defaultLedgerPath());
+  } catch {
+    return { isWorkSession: false, callerSessionId, via: "none" };
+  }
+  const targets = new Set;
+  for (const record of records) {
+    if (typeof record?.sessionId === "string" && record.sessionId !== "")
+      targets.add(record.sessionId);
+  }
+  if (targets.size === 0)
+    return { isWorkSession: false, callerSessionId, via: "none" };
+  if (targets.has(callerSessionId)) {
+    return { isWorkSession: true, callerSessionId, workSessionId: callerSessionId, via: "caller" };
+  }
+  const callerAgent = isRecord(exec) ? exec.agent : undefined;
+  const rootId = sessionIdOf(await subagentRootOf(ctx, callerAgent));
+  if (rootId !== undefined && rootId !== callerSessionId && targets.has(rootId)) {
+    return { isWorkSession: true, callerSessionId, workSessionId: rootId, via: "subagent-root" };
+  }
+  const seen = new Set([callerSessionId]);
+  let parentId = subagentParentOf(callerAgent);
+  for (let depth = 0;depth < 32 && parentId !== undefined && !seen.has(parentId); depth += 1) {
+    if (targets.has(parentId)) {
+      return { isWorkSession: true, callerSessionId, workSessionId: parentId, via: "session-parent" };
+    }
+    seen.add(parentId);
+    parentId = subagentParentOf(await parentAgentOf(ctx, parentId));
+  }
+  return { isWorkSession: false, callerSessionId, via: "none" };
+}
 async function runningInFlightDispatches(ctx, callerSessionId, opts) {
   let records;
   try {
@@ -2970,9 +3095,16 @@ async function runningInFlightDispatches(ctx, callerSessionId, opts) {
   }
   return out;
 }
-function sleepRefusal(hit, thresholdSeconds) {
+function nonWorkBackgroundRefusal() {
+  return "工具调用被拦下：当前会话不是工作对话，不能开后台任务（run_in_background）；" + "可以改为：把这条命令放到前台、在本回合内跑完直接看结果；" + "确有需要后台跑的长任务，交给工作对话启动，再用 job_output({wait:true}) 取输出。命令没有执行。";
+}
+function nonWorkTerminalRefusal(toolName) {
+  const what = toolName === "terminal_open" ? "打开后台终端（terminal_open）" : "向终端会话写入（terminal_send）";
+  return `工具调用被拦下：当前会话不是工作对话，不能${what}；` + "可以改为：在当前回合内直接用前台命令完成这一步；需要保留终端会话的长任务，交给工作对话来开。本次调用没有执行。";
+}
+function nonWorkSleepRefusal(hit, thresholdSeconds) {
   const seconds = Number.isInteger(hit.seconds) ? String(hit.seconds) : hit.seconds.toFixed(1);
-  return `工具调用被拦下：本会话还有在途派单，而这条命令会在前台等待 ${seconds} 秒（≥${thresholdSeconds} 秒），只会占用当前这一轮；` + "可以改为：① 先结束本轮等回执（派出的会话跑完时回执会自动到达）；" + "② 本机长任务用 run_in_background 启动，再用 job_output({wait:true}) 收口；" + "③ 确实要同步等待，就先等在途派单结束或取消它。命令没有执行。";
+  return `工具调用被拦下：当前会话不是工作对话，而这条命令会在前台等待 ${seconds} 秒（≥${thresholdSeconds} 秒），只会空占当前这一轮；` + "可以改为：① 缩短等待，或拆成几步分别执行；" + "② 本机长任务交给工作对话，用 run_in_background 启动后再用 job_output({wait:true}) 收口。命令没有执行。";
 }
 function readThrottleNotice(target) {
   return `工具调用被拦下：目标会话 ${target} 仍在运行、这一单还没收到终态回执，且 10 分钟内已经读过一次；` + "回执会在它跑完时自动到达，可以改为：结束本轮等回执；用户明确要求看全文时，用 read_session_transcript 并带上 full: true。";
@@ -2990,6 +3122,7 @@ function installToolGuards(ctx, deps = {}) {
   const ledgerOpts = { ledgerPath: deps.ledgerPath };
   const GUARDED_TOOLS = new Set([
     ...SHELL_TOOLS,
+    ...TERMINAL_TOOLS,
     "schedule_create",
     "read_session_transcript",
     "list_dispatched_sessions"
@@ -3002,10 +3135,30 @@ function installToolGuards(ctx, deps = {}) {
       const caller = dispatcherSessionOf(exec);
       if (caller === undefined)
         return next();
-      if (SHELL_TOOLS.has(toolName)) {
-        const args = isRecord(exec.arguments) ? exec.arguments : undefined;
-        if (args === undefined)
+      if (TERMINAL_TOOLS.has(toolName)) {
+        const view = await workSessionViewOf(ctx, exec, ledgerOpts);
+        if (view.isWorkSession)
           return next();
+        const denial = {
+          kind: "deny",
+          reason: nonWorkTerminalRefusal(toolName),
+          info: { name: NON_WORK_TERMINAL_KIND, code: NON_WORK_TERMINAL_KIND, tool: toolName }
+        };
+        return denial;
+      }
+      if (SHELL_TOOLS.has(toolName)) {
+        const args = isRecord(exec.arguments) ? exec.arguments : {};
+        if (args.run_in_background === true) {
+          const view2 = await workSessionViewOf(ctx, exec, ledgerOpts);
+          if (view2.isWorkSession)
+            return next();
+          const denial2 = {
+            kind: "deny",
+            reason: nonWorkBackgroundRefusal(),
+            info: { name: NON_WORK_BACKGROUND_KIND, code: NON_WORK_BACKGROUND_KIND }
+          };
+          return denial2;
+        }
         if (typeof args.script_path === "string" && args.script_path.trim() !== "")
           return next();
         if (typeof args.command !== "string")
@@ -3013,13 +3166,13 @@ function installToolGuards(ctx, deps = {}) {
         const hit = findLongSleep(args.command, threshold);
         if (hit === undefined)
           return next();
-        const running = await runningInFlightDispatches(ctx, caller, ledgerOpts);
-        if (running.length === 0)
+        const view = await workSessionViewOf(ctx, exec, ledgerOpts);
+        if (view.isWorkSession)
           return next();
         const denial = {
           kind: "deny",
-          reason: sleepRefusal(hit, threshold),
-          info: { name: FOREGROUND_SLEEP_KIND, code: FOREGROUND_SLEEP_KIND, seconds: hit.seconds }
+          reason: nonWorkSleepRefusal(hit, threshold),
+          info: { name: NON_WORK_FOREGROUND_SLEEP_KIND, code: NON_WORK_FOREGROUND_SLEEP_KIND, seconds: hit.seconds }
         };
         return denial;
       }

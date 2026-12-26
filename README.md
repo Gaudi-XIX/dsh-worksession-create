@@ -137,11 +137,17 @@ $DSH_HOME/worksession-create/dispatched-sessions.jsonl      # 可用 DSH_WORKSES
 
 ## 防呆
 
-工具调用前由 `tools/pre-execute` 做机械检查；**只看本插件台账**：当调用方会话名下还有「未收到终态回执（无 `notifiedAt`）且目标仍在 running」的派单时生效；没有在途派单的会话一律放行。任何派过工作会话的调用方都受保护，与它是不是某个运行环境的特定身份无关。
+工具调用前由 `tools/pre-execute` 做机械检查，判据分两组：
+
+- **A. 工作对话判据（2026-12-25 定）**：调用方会话出现在本插件台账的**被派目标**一侧（`record.sessionId`）就是工作对话；工作对话内部派生的子代理沿宿主 `subagents.rootOf` 或会话 header 的 `parentSession` 一并算进来。非工作会话（主 Bot 会话、用户会话等）一律不准开后台任务；工作对话照旧。
+- **B. 在途判据**：调用方作为派单方名下还有「未收到终态回执（无 `notifiedAt`）且目标仍在 running」的派单时，仍拦短定时器轮询与在途读限流；没有在途派单照旧放行。
 
 | 场景 | 行为 |
 | --- | --- |
-| 有在途派单时，`ops_bash` / `pwsh` / `bash` 命令含 ≥20 秒的 `sleep` / `Start-Sleep`（含复合命令） | 拒绝，提示结束本轮等回执、改用 `run_in_background` + `job_output({wait:true})` 或先等在途派单结束。`script_path` 与 code-mode 内部的等待不扫，放行 |
+| 非工作会话：`ops_bash` / `pwsh` / `bash` 带 `run_in_background: true` | 直接拒绝；带 `script_path` 也一样拒 |
+| 非工作会话：`terminal_open` / `terminal_send` | 直接拒绝，不做 sleep 文本扫描 |
+| 非工作会话：shell 命令含 ≥20 秒的 `sleep` / `Start-Sleep`（含复合命令） | 无条件拒绝，不看有没有在途派单。`script_path` 与 code-mode 内部的等待不扫，属已知残留 |
+| 工作对话（台账被派目标及其子代理）：后台任务、终端、前台长等待 | 放行；单件后台活跑完后用 `job_output({wait:true})` 取输出 |
 | 有在途派单时，`read_session_transcript` 读同一运行中目标（未 `full: true`） | 10 分钟内只放行第一次；再读被拒，提示结束本轮等回执或 `full: true` 看全文 |
 | 有在途派单时，`list_dispatched_sessions`（未 `full: true`） | 10 分钟内只放行第一次；再列被拒 |
 | 有在途派单时，`schedule_create` 建 `this_session` 的短定时器（下一次触发 ≤10 分钟或 `FREQ=SECONDLY` / `MINUTELY`） | 拒绝，提示等回执自动到达；`new_once` / `new` 与远期定时器照常 |

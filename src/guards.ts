@@ -1,21 +1,32 @@
-// 工具/宿主层四项通用防呆：任何通过本插件派过工作会话的调用方会话都受保护。
+// 工具/宿主层防呆，分两组：
+//
+//   A. 工作对话判据（2026-12-25 用户定）：每次调用先按本插件自己的派送台账判一次「工作对话」身份——
+//      调用方会话出现在台账的**被派目标**一侧（`record.sessionId`）就是工作对话；工作对话内部派生的
+//      子代理沿子代理树根（宿主 `subagents.rootOf`）或会话 header 的 `parentSession` 一并算进来，
+//      不把子代理误拦。非工作会话（主 Bot 会话、用户会话等）一律不准开后台任务——shell 的
+//      `run_in_background`、`terminal_open`、`terminal_send` 直接拒——前台 ≥20 秒长等待也无条件拦，
+//      不看本会话有没有在途派单；工作对话相反，后台任务、终端、前台长等待全部放行
+//      （单件后台活如 build 脚本跑完取输出是合法用法）。
+//
+//   B. 在途判据（不扩）：调用方作为**派单方**名下还有「未收到终态回执、且目标仍在跑」的派单时，
+//      仍拦短定时器轮询与在途读限流；没有在途派单照旧放行。原先前台长 sleep 的「有在途才拦」
+//      前提已由 A 组取代：非工作会话一律拦，工作对话一律放行。
 //
 // 全部挂在宿主的 `tools/pre-execute` 事件上：只在工具调用事件上做机械检查，
-// 不新增后台轮询、不常驻扫描。
-//
-// 判定只看本插件自己的派送台账：调用方名下还有「未收到终态回执、且目标仍在跑」的派单时，
-// 才拦前台长 sleep、短定时器轮询与在途读限流。没有在途派单的会话一律放行；
-// 不读任何外部身份文件，派单方是普通会话还是 Bot 主会话都一样。
+// 不新增后台轮询、不常驻扫描，也不新造存储、不另起台账。
 //
 // 文案口径：拒绝统一为中性中文「工具调用被拦下：<事实>；可以改为：<出路>」，
 // 不出现英文第一人称，也不另起消息、不加头像/名称/颜色。
 import type { DispatchRecord, HostCtx } from './core'
 import { defaultLedgerPath, dispatcherSessionOf, readLedger } from './core'
 
-/** shell 类工具里值得查睡眠时长的：任务点名的三个。 */
+/** shell 类工具里值得查睡眠时长、也带 `run_in_background` 的：任务点名的三个。 */
 export const SHELL_TOOLS: ReadonlySet<string> = new Set(['ops_bash', 'pwsh', 'bash'])
 
-/** 单个睡眠时长达到这个秒数（含）就算「前台长 sleep」，有在途派单时拦。 */
+/** 终端类工具：只给工作对话用。非工作会话没有合法的后台终端用法，直接拒，不做 sleep 文本扫描。 */
+export const TERMINAL_TOOLS: ReadonlySet<string> = new Set(['terminal_open', 'terminal_send'])
+
+/** 单个睡眠时长达到这个秒数（含）就算「前台长 sleep」：非工作会话无条件拦，工作对话放行。 */
 export const MIN_FOREGROUND_SLEEP_SECONDS = 20
 
 /** 在途转录/台账限流窗口：同一目标 10 分钟内只放行第一次读。 */
@@ -24,9 +35,16 @@ export const READ_THROTTLE_WINDOW_MS = 10 * 60 * 1000
 /** schedule 守卫看「下一次触发是否 ≤ 10 分钟」。 */
 export const SCHEDULE_GUARD_WINDOW_MS = 10 * 60 * 1000
 
+// B 组（在途判据）的拒绝种类。
 export const THROTTLE_NOTICE_KIND = 'IN_FLIGHT_READ_THROTTLED'
 export const SCHEDULE_GUARD_KIND = 'IN_FLIGHT_SCHEDULE_TIMER'
-export const FOREGROUND_SLEEP_KIND = 'IN_FLIGHT_FOREGROUND_SLEEP'
+// A 组（工作对话判据）的拒绝种类。
+/** 非工作会话开后台任务（shell 的 `run_in_background`）。 */
+export const NON_WORK_BACKGROUND_KIND = 'NON_WORK_BACKGROUND_TASK'
+/** 非工作会话碰终端（`terminal_open` / `terminal_send`）。 */
+export const NON_WORK_TERMINAL_KIND = 'NON_WORK_TERMINAL'
+/** 非工作会话前台长等待。原先叫 `IN_FLIGHT_FOREGROUND_SLEEP`，前提已撤掉，故改名。 */
+export const NON_WORK_FOREGROUND_SLEEP_KIND = 'NON_WORK_FOREGROUND_SLEEP'
 
 // ---------------------------------------------------------------------------
 // ① 前台长 sleep 识别（GNU `sleep` 与 PowerShell `Start-Sleep`，含复合命令）
@@ -232,6 +250,167 @@ async function targetRunning(ctx: HostCtx, sessionId: string): Promise<boolean> 
   }
 }
 
+/** 宿主子代理服务的名字：`ctx.get('subagents')` 与 `ctx.subagents` 都是它。 */
+export const SUBAGENTS_SERVICE = 'subagents'
+
+/** 一次工作对话身份判定的结果；`via` 记的是哪条依据命中的，便于诊断。 */
+export type WorkSessionView = {
+  isWorkSession: boolean
+  callerSessionId?: string
+  /** 命中的被派目标会话 id：调用方本人，或它的子代理树根/父会话链上的工作对话。 */
+  workSessionId?: string
+  via: 'caller' | 'subagent-root' | 'session-parent' | 'none'
+}
+
+type SubagentsService = { rootOf?: (agent: unknown) => unknown }
+type AgentsService = { get?: (id: string) => unknown }
+
+function subagentsOf(ctx: HostCtx): SubagentsService | undefined {
+  try {
+    const direct = (ctx as unknown as Record<string, unknown> | undefined)?.[SUBAGENTS_SERVICE]
+    if (direct !== undefined && direct !== null) return direct as SubagentsService
+  } catch {
+    /* 真实 cordis 上下文对未 inject 的属性直接访问会抛错，改走 ctx.get */
+  }
+  try {
+    const viaGet = ctx?.get?.(SUBAGENTS_SERVICE)
+    if (viaGet !== undefined && viaGet !== null) return viaGet as SubagentsService
+  } catch {
+    /* 服务不可用按没有处理：下面回退到会话 header.parentSession */
+  }
+  return undefined
+}
+
+/** `subagents.rootOf(agent)` 返回活着的根 Agent；调用抛错或没有该服务都返回 undefined。 */
+async function subagentRootOf(ctx: HostCtx, agent: unknown): Promise<unknown> {
+  const service = subagentsOf(ctx)
+  if (typeof service?.rootOf !== 'function') return undefined
+  try {
+    return await Promise.resolve(service.rootOf(agent))
+  } catch {
+    return undefined
+  }
+}
+
+/** 从 Agent / 根 Agent / 纯 id 里取会话 id。 */
+function sessionIdOf(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const id = value.trim()
+    return id === '' ? undefined : id
+  }
+  if (!isRecord(value)) return undefined
+  for (const candidate of [value.id, isRecord(value.session) ? value.session.id : undefined]) {
+    if (typeof candidate === 'string' && candidate.trim() !== '') return candidate.trim()
+  }
+  return undefined
+}
+
+/** 会话 header（宿主的形状是 `agent.session.header`；兼容 `agent.header`）。 */
+function sessionHeaderOf(agent: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(agent)) return undefined
+  try {
+    const session = isRecord(agent.session) ? agent.session : undefined
+    const header = session?.header ?? agent.header
+    return isRecord(header) ? header : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 子代理沿 header.parentSession 往上的直接父会话 id。
+ * 只认 `origin === 'subagent'` 的会话：普通 fork 没有这个来源，是另一条独立会话，不算工作对话派生。
+ */
+function subagentParentOf(agent: unknown): string | undefined {
+  const header = sessionHeaderOf(agent)
+  if (header === undefined || header.origin !== 'subagent') return undefined
+  const parent = header.parentSession
+  if (typeof parent === 'string' && parent.trim() !== '') return parent.trim()
+  return undefined
+}
+
+/** 宿主若给了活 Agent 查询服务，就取出祖先 Agent 继续沿 header.parentSession 往上走。 */
+function liveAgentOf(ctx: HostCtx, sessionId: string): unknown {
+  try {
+    const direct = (ctx as unknown as Record<string, unknown> | undefined)?.agents
+    const get = (direct as AgentsService | undefined)?.get
+    if (typeof get === 'function') return get.call(direct, sessionId)
+  } catch {
+    /* 直接取不到就改走 ctx.get */
+  }
+  try {
+    const service = ctx?.get?.('agents') as AgentsService | undefined
+    const get = service?.get
+    if (typeof get === 'function') return get.call(service, sessionId)
+  } catch {
+    /* 查询不到就只按当前 header 判一层，不扩大成工作对话 */
+  }
+  return undefined
+}
+
+async function parentAgentOf(ctx: HostCtx, parentSessionId: string): Promise<unknown> {
+  const live = liveAgentOf(ctx, parentSessionId)
+  if (live !== undefined && live !== null) return live
+  const controller = controllerOf(ctx)
+  if (typeof controller?.resolveAgent !== 'function') return undefined
+  try {
+    const resolved = await controller.resolveAgent(parentSessionId)
+    if (isRecord(resolved) && !('error' in resolved) && isRecord(resolved.agent)) return resolved.agent
+  } catch {
+    /* 取不到祖先就停下 */
+  }
+  return undefined
+}
+
+/**
+ * A 组判据：这次工具调用的调用方算不算「工作对话」。
+ *
+ * - 调用方会话出现在派送台账的被派目标一侧（`record.sessionId`）→ 工作对话。
+ * - 调用方是工作对话派生的子代理：先问宿主 `subagents.rootOf(agent)` 追到子代理树根；
+ *   没有这个服务或没追到台账目标时，再沿会话 header 的 `parentSession` 往上找（限 origin: 'subagent'）。
+ * - 其余（主 Bot 会话、用户会话、它们派生的子代理）都不是工作对话。
+ */
+export async function workSessionViewOf(
+  ctx: HostCtx,
+  exec: unknown,
+  opts: { ledgerPath?: string } = {},
+): Promise<WorkSessionView> {
+  const callerSessionId = dispatcherSessionOf(exec)
+  if (callerSessionId === undefined) return { isWorkSession: false, via: 'none' }
+  let records: DispatchRecord[]
+  try {
+    records = await readLedger(opts.ledgerPath ?? defaultLedgerPath())
+  } catch {
+    return { isWorkSession: false, callerSessionId, via: 'none' }
+  }
+  const targets = new Set<string>()
+  for (const record of records) {
+    if (typeof record?.sessionId === 'string' && record.sessionId !== '') targets.add(record.sessionId)
+  }
+  if (targets.size === 0) return { isWorkSession: false, callerSessionId, via: 'none' }
+  if (targets.has(callerSessionId)) {
+    return { isWorkSession: true, callerSessionId, workSessionId: callerSessionId, via: 'caller' }
+  }
+
+  const callerAgent = isRecord(exec) ? exec.agent : undefined
+  const rootId = sessionIdOf(await subagentRootOf(ctx, callerAgent))
+  if (rootId !== undefined && rootId !== callerSessionId && targets.has(rootId)) {
+    return { isWorkSession: true, callerSessionId, workSessionId: rootId, via: 'subagent-root' }
+  }
+
+  // header.parentSession：只沿 origin === 'subagent' 的会话往上走，最多 32 层且防环。
+  const seen = new Set<string>([callerSessionId])
+  let parentId = subagentParentOf(callerAgent)
+  for (let depth = 0; depth < 32 && parentId !== undefined && !seen.has(parentId); depth += 1) {
+    if (targets.has(parentId)) {
+      return { isWorkSession: true, callerSessionId, workSessionId: parentId, via: 'session-parent' }
+    }
+    seen.add(parentId)
+    parentId = subagentParentOf(await parentAgentOf(ctx, parentId))
+  }
+  return { isWorkSession: false, callerSessionId, via: 'none' }
+}
+
 /** 该调用方名下「未收到终态回执（notifiedAt 缺）+ 目标此刻仍 running」的派单。 */
 async function runningInFlightDispatches(
   ctx: HostCtx,
@@ -253,13 +432,31 @@ async function runningInFlightDispatches(
   return out
 }
 
-function sleepRefusal(hit: SleepHit, thresholdSeconds: number): string {
+/** 非工作会话请求 run_in_background：直接拒，不看命令文本长短。 */
+function nonWorkBackgroundRefusal(): string {
+  return (
+    '工具调用被拦下：当前会话不是工作对话，不能开后台任务（run_in_background）；' +
+    '可以改为：把这条命令放到前台、在本回合内跑完直接看结果；' +
+    '确有需要后台跑的长任务，交给工作对话启动，再用 job_output({wait:true}) 取输出。命令没有执行。'
+  )
+}
+
+/** 非工作会话碰 terminal_open / terminal_send：直接拒，不做 sleep 文本扫描。 */
+function nonWorkTerminalRefusal(toolName: string): string {
+  const what = toolName === 'terminal_open' ? '打开后台终端（terminal_open）' : '向终端会话写入（terminal_send）'
+  return (
+    `工具调用被拦下：当前会话不是工作对话，不能${what}；` +
+    '可以改为：在当前回合内直接用前台命令完成这一步；需要保留终端会话的长任务，交给工作对话来开。本次调用没有执行。'
+  )
+}
+
+/** 非工作会话的前台长等待：无条件拦，不看本会话有没有在途派单。 */
+function nonWorkSleepRefusal(hit: SleepHit, thresholdSeconds: number): string {
   const seconds = Number.isInteger(hit.seconds) ? String(hit.seconds) : hit.seconds.toFixed(1)
   return (
-    `工具调用被拦下：本会话还有在途派单，而这条命令会在前台等待 ${seconds} 秒（≥${thresholdSeconds} 秒），只会占用当前这一轮；` +
-    '可以改为：① 先结束本轮等回执（派出的会话跑完时回执会自动到达）；' +
-    '② 本机长任务用 run_in_background 启动，再用 job_output({wait:true}) 收口；' +
-    '③ 确实要同步等待，就先等在途派单结束或取消它。命令没有执行。'
+    `工具调用被拦下：当前会话不是工作对话，而这条命令会在前台等待 ${seconds} 秒（≥${thresholdSeconds} 秒），只会空占当前这一轮；` +
+    '可以改为：① 缩短等待，或拆成几步分别执行；' +
+    '② 本机长任务交给工作对话，用 run_in_background 启动后再用 job_output({wait:true}) 收口。命令没有执行。'
   )
 }
 
@@ -290,6 +487,7 @@ export function installToolGuards(ctx: HostCtx, deps: GuardDeps = {}): void {
   const ledgerOpts = { ledgerPath: deps.ledgerPath }
   const GUARDED_TOOLS: ReadonlySet<string> = new Set([
     ...SHELL_TOOLS,
+    ...TERMINAL_TOOLS,
     'schedule_create',
     'read_session_transcript',
     'list_dispatched_sessions',
@@ -303,21 +501,43 @@ export function installToolGuards(ctx: HostCtx, deps: GuardDeps = {}): void {
       // 没有调用方上下文无法归属，放行。
       if (caller === undefined) return next()
 
+      // A 组：终端入口只给工作对话；非工作会话直接拒，不看参数、不做 sleep 扫描。
+      if (TERMINAL_TOOLS.has(toolName)) {
+        const view = await workSessionViewOf(ctx, exec, ledgerOpts)
+        if (view.isWorkSession) return next()
+        const denial: DenyResult = {
+          kind: 'deny',
+          reason: nonWorkTerminalRefusal(toolName),
+          info: { name: NON_WORK_TERMINAL_KIND, code: NON_WORK_TERMINAL_KIND, tool: toolName },
+        }
+        return denial
+      }
+
       if (SHELL_TOOLS.has(toolName)) {
-        const args = isRecord(exec.arguments) ? exec.arguments : undefined
-        if (args === undefined) return next()
+        const args = isRecord(exec.arguments) ? exec.arguments : {}
+        // A 组：非工作会话的 run_in_background 直接拒；工作对话照旧放行（含 script_path 的后台活）。
+        if (args.run_in_background === true) {
+          const view = await workSessionViewOf(ctx, exec, ledgerOpts)
+          if (view.isWorkSession) return next()
+          const denial: DenyResult = {
+            kind: 'deny',
+            reason: nonWorkBackgroundRefusal(),
+            info: { name: NON_WORK_BACKGROUND_KIND, code: NON_WORK_BACKGROUND_KIND },
+          }
+          return denial
+        }
         // script_path 内部、code-mode 的等待不在命令文本里，属未覆盖残留：不扫、放行。
         if (typeof args.script_path === 'string' && args.script_path.trim() !== '') return next()
         if (typeof args.command !== 'string') return next()
         const hit = findLongSleep(args.command, threshold)
         if (hit === undefined) return next()
-        // 只有本会话确有在途派单（未收到终态回执且目标仍在跑）时才拦；普通会话的长等待不归这里管。
-        const running = await runningInFlightDispatches(ctx, caller, ledgerOpts)
-        if (running.length === 0) return next()
+        // A 组：非工作会话的前台长等待无条件拦，不看有没有在途派单；工作对话放行。
+        const view = await workSessionViewOf(ctx, exec, ledgerOpts)
+        if (view.isWorkSession) return next()
         const denial: DenyResult = {
           kind: 'deny',
-          reason: sleepRefusal(hit, threshold),
-          info: { name: FOREGROUND_SLEEP_KIND, code: FOREGROUND_SLEEP_KIND, seconds: hit.seconds },
+          reason: nonWorkSleepRefusal(hit, threshold),
+          info: { name: NON_WORK_FOREGROUND_SLEEP_KIND, code: NON_WORK_FOREGROUND_SLEEP_KIND, seconds: hit.seconds },
         }
         return denial
       }

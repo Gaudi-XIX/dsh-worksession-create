@@ -10,7 +10,7 @@ import { TEST_TIMEOUT_MS, uniqueTmpRoot } from './helpers/tmp-root'
 setDefaultTimeout(TEST_TIMEOUT_MS)
 
 import {
-  FOREGROUND_SLEEP_KIND,
+  NON_WORK_FOREGROUND_SLEEP_KIND,
   ReadThrottle,
   SCHEDULE_GUARD_KIND,
   THROTTLE_NOTICE_KIND,
@@ -124,16 +124,16 @@ describe('前台长 sleep 识别', () => {
   })
 })
 
-describe('pre-execute：前台长 sleep 只拦有在途派单的调用方会话', () => {
-  test('有在途 running 派单的普通会话 sleep 240 → 拒绝并给出口（中性中文，无 Bot 自述）', async () => {
+describe('pre-execute：前台长 sleep 按工作对话判据拦（非工作会话一律拦，工作对话放行）', () => {
+  test('非工作会话即使名下有在途 running 派单，sleep 240 → 拒绝并给出口（中性中文，无 Bot 自述）', async () => {
     const env = await makeEnv([rec('session-target-0', MAIN)], { 'session-target-0': 'running' })
     const { result, allowed } = await env.invoke('ops_bash', { command: 'sleep 240; cd x; tail -f y' })
     expect(allowed).toBe(false)
     expect((result as { kind: string }).kind).toBe('deny')
-    expect((result as { info: { name: string } }).info.name).toBe(FOREGROUND_SLEEP_KIND)
+    expect((result as { info: { name: string } }).info.name).toBe(NON_WORK_FOREGROUND_SLEEP_KIND)
     const reason = (result as { reason: string }).reason
     expect(reason).toContain('工具调用被拦下')
-    expect(reason).toContain('本会话还有在途派单')
+    expect(reason).toContain('不是工作对话')
     expect(reason).toContain('可以改为')
     expect(reason).toContain('job_output({wait:true})')
     expect(reason).not.toMatch(NEUTRAL_FORBIDDEN)
@@ -149,17 +149,18 @@ describe('pre-execute：前台长 sleep 只拦有在途派单的调用方会话'
     const env = await makeEnv([rec('session-target-2', MAIN)], { 'session-target-2': 'running' })
     const { allowed, result } = await env.invoke('pwsh', { command: 'Start-Sleep -Seconds 30; Get-Process' })
     expect(allowed).toBe(false)
-    expect((result as { info: { name: string } }).info.name).toBe(FOREGROUND_SLEEP_KIND)
+    expect((result as { info: { name: string } }).info.name).toBe(NON_WORK_FOREGROUND_SLEEP_KIND)
   })
 
-  test('没有在途派单的会话 sleep 240 不受限（普通对话、无派单的 Bot 主会话都一样）', async () => {
+  test('非工作会话没有在途派单也照样拦长 sleep；工作对话即使有在途派单也放行', async () => {
     const empty = await makeEnv()
-    expect((await empty.invoke('ops_bash', { command: 'sleep 240' })).allowed).toBe(true)
+    expect((await empty.invoke('ops_bash', { command: 'sleep 240' })).allowed).toBe(false)
     const idle = await makeEnv([rec('session-target-3', MAIN)], { 'session-target-3': 'idle' })
-    expect((await idle.invoke('ops_bash', { command: 'sleep 240' })).allowed).toBe(true)
+    expect((await idle.invoke('ops_bash', { command: 'sleep 240' })).allowed).toBe(false)
     const done = await makeEnv([rec('session-target-4', MAIN, { notifiedAt: 2 })], { 'session-target-4': 'running' })
-    expect((await done.invoke('ops_bash', { command: 'sleep 240' })).allowed).toBe(true)
-    const busy = await makeEnv([rec('session-target-5', MAIN)], { 'session-target-5': 'running' })
+    expect((await done.invoke('ops_bash', { command: 'sleep 240' })).allowed).toBe(false)
+    // WORK 出现在台账被派目标一侧才算工作对话；它自己名下还挂着在途派单也照样放行。
+    const busy = await makeEnv([rec('session-target-5', MAIN), rec(WORK, 'session-dispatcher-0')], { 'session-target-5': 'running' })
     expect((await busy.invoke('ops_bash', { command: 'sleep 240' }, WORK)).allowed).toBe(true)
   })
 
