@@ -1,14 +1,27 @@
 # dsh-worksession-create
 
-给 DSH 加四个会话工具的宿主插件：在工作区里派发工作会话、续投、读回与查看派送台账。直接调用宿主会话控制器，不经过界面或云端中转；派出的会话默认跟随宿主全局模型与权限档，停下的会话一律续投同一条、不另开。终态回执落盘必达；终态标记只管回执，不拦续投。
+给通用 DSH 用的工作会话派发插件：把「派一个工作会话 → 补充信息 → 读回结果 → 收到结局回执」做成四个会话工具，并负责派送台账、自动回执和防呆。
 
-产品原则见同目录 [`PRODUCT.md`](PRODUCT.md)。
+它不绑定 DSBot。没有 DSBot 的 DSH 也能完整使用；DSBot 身份解析只是同包里的可选行 `dsh-worksession-create/dsbot`，关掉或没有 DSBot 时核心照常工作。
+
+产品原则见同目录 [PRODUCT.md](PRODUCT.md)。
 
 ## 为什么需要它
 
-DSH 宿主已有会话控制器原语（`ctx.sessionController.create`、`prompt`、`page`、`resolveAgent` 等），但没有把它们开放成一套完整的「派发 → 续投 → 读回 → 收口回执」工具。本插件把这组原语开成四个工具，让一个会话可以在指定工作区派出工作会话、在它停下后继续投喂同一条、读回它说过的话与当前状态，并在它收口时收到一条简短回执。
+工作常常要落到某个项目的工作区里做，而不是挤在当前对话里。DSH 能开会话，但「派出去、补一句、读回来、收工时通知派活人」原本没有开成一套工具，派活的人只能自己盯着。
 
-## 工具
+这个插件补的就是这一段：
+
+- 把一单交给指定工作区或文件夹里的新工作会话；
+- 它还在跑时插一句话，停下后把消息排回同一条会话继续做，不另开、不重灌上下文；
+- 按会话 id 读回它说过的话和当前状态，也能列出自己派过哪些单；
+- 它收工时把结局送回派活人；受阻或异常时如实报，不假装完成。
+
+派发、续投与回执直接走宿主自己的会话通道，不经过另一个聊天界面或云端中转。
+
+五条底线（详见 PRODUCT.md）：一单一主；有始有终；不许假装成功；无人在场也成立；接近零开销——不做后台轮询或常驻扫描，只在明确事件上做机械动作，未完成回执的有限退避重试除外。
+
+## 四个工具
 
 ```
 create_session(title, prompt, workspace? | folder?, preset?, requires?, permission?, model?, effort?, team_mode?, return_to?)
@@ -19,192 +32,353 @@ list_dispatched_sessions(limit?, all?, full?)
 
 ### `create_session`
 
-「不传」表示吃宿主或内置默认；`launch-options.json` 里对应字段非空时以配置文件为准。工具显式参数压过配置文件。
+在指定位置开一个新会话，把提示词排进去。返回新会话 id、落位、本次选项（含请求的 `preset` / `permission` / `model` 等）、台账路径与 `presetNote`；按需附带 `permissionNote`、`modelNote`、`ledgerError`。
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
-| `title` | 是 | 新会话的名字，显示在会话列表里 |
-| `prompt` | 是 | 投进新会话的那段话（排队投放，`mode: 'queue'`） |
-| `workspace` | 二选一 | 工作区 id 或它的完整文件夹路径；仅在「接受可变工作区」打开时可用 |
-| `folder` | 二选一 | 一个已存在、且落在某个已注册工作区内的文件夹完整路径；仅在「接受可变工作区」打开时可用 |
-| `preset` | 否 | agent 预设。默认不传，跟随 `launch-options.json` 的 `preset`；只有用户明确要求改档时才显式传。显式 `default` 直接落 `standard`；其他非空档名先经宿主校验，再按预设守门规则处理；显式 `auto` 按普通档名查表，不等同于缺省 |
-| `requires` | 否 | 这一单必须有的能力面：能力标签（`files` / `edit` / `write` / `search` / `bash` / `subagent` / `workflow` / `skill` / `web` / `document` / `cordis` / `plugins`）、包名或档声明里的工具名；缺任何一项整单失败、不建会话 |
-| `permission` | 否 | 权限档：`read-only` / `workspace-write` / `danger-full-access` / `auto`。不传时默认 `danger-full-access`（除非配置指定） |
-| `model` | 否 | 写成 `provider/model`；不传跟随宿主全局默认（除非配置指定） |
-| `effort` | 否 | 推理档位；只在 `model` 显式给出时随 `selectModel` 透传，否则沿用派活会话自己的档位 |
-| `team_mode` | 否 | `true` = 建会话后、投提示词前开启宿主 agent-team 模式；宿主没有该能力就归档会话、整单失败 |
-| `return_to` | 否 | 回执目标会话 id。只认显式 `session-…`；若运行环境挂载了 `worksession-identity` 身份服务，可交给它解析别名或运行环境内的身份名。省略时回到派单会话 |
+| `title` | 是 | 新会话名称，显示在会话列表里。宿主改名失败时仍照常派发，结果注明保留默认标题 |
+| `prompt` | 是 | 投进新会话的任务正文，排队投放。插件会在原文末尾追加回执要求段（见「派完自动回执」）；台账只记原文开头 200 字 |
+| `workspace` | 二选一 | 工作区 id 或精确路径；仅 `allowVariableWorkspace: true` 时可由调用方显式传 |
+| `folder` | 二选一 | 一个已存在、且位于某个已注册工作区内的文件夹路径；仅 `allowVariableWorkspace: true` 时可由调用方显式传。按所属工作区落位，不生成未分组会话 |
+| `preset` | 否 | agent 预设。默认不传，跟随 `launch-options.json` 的 `preset`；只有用户明确要求改档时才显式传。详见下文「预设与能力面」 |
+| `requires` | 否 | 这一单必须具备的能力数组，只核对预设的声明清单。详见下文 |
+| `permission` | 否 | 权限档名，由宿主判定。详见下文「权限档」 |
+| `model` | 否 | 写成 `provider/model`。不传且配置为空时跟随宿主全局默认；详见下文「模型与 effort」 |
+| `effort` | 否 | 推理档位；只在模型被钉住时生效。不传时沿用派活会话自己的档位 |
+| `team_mode` | 否 | `true` = 建会话后、投提示词前开启宿主 agent-team 模式。宿主没有该能力或开启失败：归档会话、整单报错，并补写 `failed` 台账。不传时取配置（内置默认 `false`） |
+| `return_to` | 否 | 回执目标，也决定台账的 `dispatcherSessionId`，并作为 effort 回退与 agy 判据所看的目标会话。省略时用派单会话。通用环境只认显式 `session-…`；启用 DSBot 可选身份行后也可写 Bot 身份，详见「DSBot 身份解析」 |
 
-`workspace` 与 `folder` 必须且只能给一个；位置是否可由调用方指定由设置里的 `allowVariableWorkspace` 控制。`folder` 必须落在某个已注册工作区内，插件按最长路径前缀（大小写不敏感、按路径边界比较）找到所属工作区，再按它的 `workspaceId` 建会话。
+#### 位置怎么定
 
-#### 模型
+- 默认 `allowVariableWorkspace: false`：调用方显式传 `workspace` 或 `folder` 一律报 `workspace-override-disabled`，不建会话；只用配置里的默认落点。
+- 没显式传位置时，按配置 `workDir` > `workspace` > `folder` 取一个；显式给了任何一项就整段不看配置位置。
+- `folder` 与 `workDir` 必须是已存在的目录，并且落在某个已注册工作区内：插件按最长路径前缀（大小写不敏感、按路径边界比较）找到所属工作区，用它的 `workspaceId` 建会话。目录不存在报 `folder-missing`；不在任何已注册工作区内报 `folder-outside-workspace`。不会生成未分组会话。
+- `workspace` 按 id 或精确路径查宿主已有工作区；认不出报 `workspace-unknown`，不回落默认工作区。
+- 两边都没有可用位置时报 `no-placement`。默认配置里三个位置都是空、`allowVariableWorkspace` 为 `false`，所以第一次使用要先在设置里配默认落点，或打开 `allowVariableWorkspace`。
 
-- 不写 `model`：跟随 DSH 宿主全局默认，建后回读实际模型写入台账与回执。
-- 显式 `model`：必须写作 `provider/model`（恰好一个斜杠，两边非空），投提示词前调 `selectModel` 钉死；钉死失败不阻断投递，回执带 `modelNote`。
-- `effort` 只在钉模型时生效；没给则沿用派活会话自己的档位。
+#### 预设与能力面
 
-#### agent 预设与能力面
+- 默认不传 `preset`，按 `launch-options.json` 的 `preset` 走（内置初值 `auto`）。
+- 配置 `auto`：每次派单取宿主当前默认预设；宿主没设默认档才兜底 `standard`；宿主默认档若是未知或损坏，整单失败、不建会话。
+- 配置或工具显式写 `default`：不取宿主默认档，直接落 `standard`。
+- 配置或工具写具体档名：先向宿主校验；未知报 `preset-unknown`，损坏报 `preset-broken`，都不建会话。工具显式传的非空档名压过配置。
+- 显式传 `auto` 不是缺省：按普通档名查宿主名单，通常报 `preset-unknown`。空串或纯空白等同没传。
+- agy 守门：只有工具或配置点名了一个具体档（不是 `standard` / `default`），且这一单目标 provider 解析为 `agy` 时，才强制改为 `standard`。目标 provider 优先看显式或配置的 `model`，否则看派单会话（给了 `return_to` 时是解析后的回执目标会话）当前模型。配置为 `auto` 时守门不介入；若宿主默认档不是 `standard` 而目标会是 `agy`，需显式传 `standard` 或把配置写成具体档名。
+- 结果里的 `presetNote` 写明最终落在哪档、依据是什么（工具或配置点名 / auto 取宿主默认 / auto 兜底 / default 落座 / agy 覆盖）。台账只在 `preset` 有明确落座值时记这个字段。
 
-`preset` 默认取自 `launch-options.json`。`auto` 是配置文件的特殊值：`options.preset` 为空，取宿主新建会话的当前默认档，读不到才兜底 `standard`。配置为具体档名时先经宿主校验，不认或损坏整单失败；目标 provider 解析为 `agy` 且该档名不是 `standard`/`default` 时，预设守门会改成 `standard`。配置为 `auto` 时守门不介入。
+`requires` 是单次参数，按最终生效的预设核对它的声明插件清单，不检查新会话启动后的真实工具表。可以写：
 
-`requires` 是单次参数，只判预设的声明清单（`agentPresets.readDocument` 返回的插件行），不判新会话启动后的真实工具表。缺项报 `preset-surface-missing` 并列出缺失能力；未知标签报 `requires-unknown`；宿主给不出声明清单也整单失败。MCP 工具挂在 profile 层，不在预设声明面内，不能写进 `requires`。
+- 能力标签：`files`、`edit`、`write`、`search`、`bash`、`subagent`、`workflow`、`skill`、`web`、`document`、`cordis`、`plugins`、`todo`、`jobs`、`schedule`、`present`、`ask`、`plan`；
+- 工具名：`read`、`write`、`edit`、`glob`、`grep`、`bash`、`task`、`subagent`、`web_search`、`web_fetch`、`cordis_inspect`、`todo`、`job_list`、`schedule_view`、`present`、`ask_user_question`；
+- 包名：`@scope/pkg`，该档声明了这个包或它的子路径模块就算命中。
+
+MCP 工具（`mcp__…`）挂在 profile 层，不属任何预设的声明面，写进 `requires` 必定判缺；`mcp` 标签同理（没有任何内置档声明它）。两者都报 `preset-surface-missing`。认不出的条目报 `requires-unknown`；宿主给不出预设声明清单报 `preset-surface-unreadable`；缺任何一项报 `preset-surface-missing` 并列出缺什么、该档声明了什么。以上都整单失败、不建会话。空数组或全是空白等于没有要求。
 
 #### 权限档
 
-档名由宿主判定。`permission` 按工具参数或配置原值生效，插件不改写档名；`read-only` / `workspace-write` 与 `auto` 带审批 `ask`，无人值守时会卡住，因此建会话后把审批策略压成 `never`（`session.append('approval/policy', { policy: 'never' })`）。宿主没有 `commands.execute` 时设不了档，保持不传并在结果里说明。
+- 档名由宿主判定，插件不改写。常见档：`read-only`、`workspace-write`、`danger-full-access`、`auto`。
+- 内置缺省是 `danger-full-access`；首次生成配置模板时可能写入宿主当时的默认权限档（见「启动配置」）。配置或工具给出非默认档时，按原值请求宿主。
+- 没给权限档，或配置为内置默认 `danger-full-access`：派单默认请求 `danger-full-access`。若宿主没有 `commands.execute`，这一步设不了档，就沿用宿主默认，并在结果里用 `permissionNote` 说明。
+- 工具显式给了权限档，或配置里写的是非内置默认档，但宿主没有 `commands.execute`：整单失败 `host-missing`，不建会话。
+- 要 `auto`（工具显式传，或配置里是 `auto`）：宿主权限名单明确没有 `auto` 时整单失败 `host-missing`，不建会话；名单读不到则照常交给宿主的 `/permission` 判；宿主没有 approval 服务也整单失败。
+- `read-only`、`workspace-write` 与 `auto`：建会话后、投提示词前，插件把审批策略压成 `never`。无人值守时审批或 auto reviewer 拒绝就直接拒绝，不会弹窗干等；`auto` 下宿主仍会逐次审查工具调用。其他档不改审批策略。
+- 权限档设不上、或上述审批策略写不进：归档这个会话并整单报错；归档失败会在错误里说明会话可能还留在列表。成功时结果与台账按请求的档名记录，实际生效以宿主会话记录为准。
 
-### 启动选项（launch-options.json）
+#### 模型与 effort
 
-```
-$DSH_HOME/worksession-create/launch-options.json      # 可用 DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS 覆盖
-```
-
-首次加载时若文件不存在，会生成一份带整行 `//` 注释的默认模板。字段：
-
-| 字段 | 缺省 | 说明 |
-| --- | --- | --- |
-| `model` | `""` | 空 = 跟随宿主全局默认；`provider/model` = 每单钉到该模型 |
-| `effort` | `""` | 空 = 沿用派活会话档位；只在 `model` 钉死时生效 |
-| `permission` | `"danger-full-access"` | 派出会话默认权限档 |
-| `preset` | `"auto"` | `"auto"` = 取宿主当前默认档、读不到兜底 `standard`；`"default"` = 直接按 `standard`；其他 = 档名 |
-| `team_mode` | `false` | `true` = 每单开启 agent-team 模式 |
-| `allowVariableWorkspace` | `false` | 是否接受 `create_session` 显式传 `workspace`/`folder` |
-| `workspace` | `""` | 默认工作区（id 或精确路径） |
-| `folder` | `""` | 默认文件夹，仅当 `workspace`/`workDir` 为空时生效 |
-| `workDir` | `""` | 默认落点目录，优先于 `workspace`/`folder`；同样映射到所属已注册工作区 |
-
-优先级：工具显式参数 > 配置文件 > 内置默认。位置字段定序：显式 `workspace`/`folder` > 配置 `workDir` > `workspace` > `folder`；全空报 `no-placement`。配置写错（未知字段、类型不对、非法 `provider/model` 等）一律 fail-closed，报 `config-invalid` 不建会话。
-
-设置面板在插件详情页（`dist/client.js`）：`GET /worksession-create/launch-options` 读当前值、模板与候选；`POST` 接受 9 个可改字段的可选子集，校验失败 400 不写盘，成功走临时文件 + 原子替换并回读校验。改客户端后需重跑 `bun run build:client`。
-
-### 派送台账
-
-```
-$DSH_HOME/worksession-create/dispatched-sessions.jsonl      # 可用 DSH_WORKSESSION_CREATE_LEDGER 覆盖
-```
-
-每次 `create_session` 成功追加一行：会话 id、标题、落位、提示词开头、派送时刻、实际下发的 `preset` / `permission` / `approvalPolicy` / `model` / `effort` / `team_mode`，以及派活人的会话 id（`dispatcherSessionId`）与可选的不透明身份引用 `dispatcherRef`。权限档或后续步骤失败的单补写 `failed`。台账写失败不使派送失败，结果带 `ledgerError` 并提示手动记下 session id。
-
-读回与「已读 / 已通知」标记也是追加：`markRead` / `markNotified` 只改内存账槽，攒 600 ms 一拍合并写一行（`DSH_WORKSESSION_CREATE_MARK_FLUSH_MS` 可调，100–5000 ms）。读取按 `sessionId` 后写覆盖先写。台账默认保留最近 100 个会话，超限修剪时保护被回执账引用、仍有欠回执行的记录（见回执账）。
+- 不传 `model` 且配置 `model` 为空：新会话跟随宿主当前全局默认模型；插件不调用 `selectModel`，建后从新会话回读实际模型，写进结果与台账。回读失败不阻断派发，只是不记 `model`。
+- 显式传 `model` 或配置非空：必须写成 `provider/model`——按第一个斜杠分开，两边都要有内容；`model` 部分可以再含斜杠。建会话后、投提示词前调用宿主 `selectModel` 钉住。钉死失败不阻断投递：结果带 `modelNote` 提醒可能落回宿主默认，台账仍记请求的 `model`。
+- `effort` 只在模型被钉住时生效：给了就随 `selectModel` 传；没给就沿用派单会话自己的推理档位（给了 `return_to` 时是解析后的回执目标会话的档位）。没钉模型时 `effort` 不起作用。
 
 ### `session_message`
 
-给已存在的会话插一条消息，不新建会话：
+给一个已存在的会话补一条消息，不新建会话、不改会话状态。原样投递，不追加回执要求段。
 
-- 宿主报 `running`：`controller.prompt(mode: 'steer')` 插进正在跑的那一轮；
-- 宿主报 `idle`：`controller.prompt(mode: 'queue')` 排回它自己接着做，不重灌上下文；终态标记只影响回执，不拦续投；
-- 宿主没报状态按还在跑处理，结果标 `targetState: unreported`。
-
-单次投递超时 10 秒。
+- 宿主报 `running`：用 `mode: 'steer'` 插进正在跑的那一轮，它下一步就读到，不用等这一轮结束。
+- 宿主报 `idle`：用 `mode: 'queue'` 把原话排回同一条会话接着做，不另开、不重放整段历史。末条有没有终态标记、台账里在不在途，都不拦续投。结果仍标 `targetState: unreported`（只有 running / unreported 两种取值，不冒充宿主说它还在跑）。
+- 宿主没报可识别的状态：按仍在跑处理，用 `steer` 投，结果标 `targetState: unreported`。
+- 宿主不认识的会话 id 直接拒绝，什么都没投；宿主明确回 `false` 或抛错如实报错，不假装投进去了。单次投递上限 10 秒。成功只表示宿主已受理，不说「它已经看过」——那只有读回才能证明。
 
 ### `read_session_transcript`
 
-按 id 取回会话最新若干条消息与当前状态。`sessionId` 必填；`last` 范围 1..200、默认 40；`full: true` 取全文。历史读回超时 20 秒。状态优先问宿主（`agent.status`），拿不到才从会话事件推断，两种来源在输出里措辞不同。
+按 id 读回会话最新若干条消息与当前状态。`sessionId` 必填；不给就报错，不去猜台账里最近那一单。`last` 范围 1..200、默认 40，越界夹到边界。
+
+- 只取真人输入（`source.kind` 为 `user`）与助手正文；工具调用、工具结果、推理块不展示。单条消息超过 2000 字符会截断并标出总长度。
+- 状态优先问宿主：宿主报 `running` / `idle` 就用它，输出里写明来自宿主；拿不到才从会话事件推断，输出措辞不同，不把推断冒充宿主结论。
+- 历史读回上限 20 秒。台账读不出来不挡读会话，但会如实带出 `ledgerError`。对台账里的单，读一次会把已读位置记进台账，用于列表里的新增事件数与「终态已读免推」。
+- `full: true` 只绕过在途限流，不改变返回条数或截断；要更多内容请增大 `last`（最多 200 条）。
 
 ### `list_dispatched_sessions`
 
-倒序列出台账里的派送与此刻状态（running / 上一轮已结束 / not started / 读失败）。默认只列本调用方自己派的单子（`dispatcherSessionId` 与调用方会话 id 比对）；`all: true` 看全部；`limit` 范围 1..20；`full: true` 绕过限流读全文。
+倒序列出台账里的派送与此刻状态：还在跑 / 上一轮已结束 / 还没起跑 / 读失败。`limit` 范围 1..20、默认 5。
 
-### 派完自动回执
+- 默认只列本调用方自己派的单子（按台账 `dispatcherSessionId` 与调用方会话 id 比对）；`all: true` 列全部。
+- 每条只读回状态与已读位置，不改台账、不拉全文。台账读不出来时直接报原因，不伪装成「还没派送过」。
+- `full: true` 只绕过在途限流，不改变返回内容。
 
-目标会话正常收尾（`turn/end.reason.kind === 'completed'`）、安静满 120 秒、宿主复核为 `idle`、它自己派出去的活都已停下，且最终答复末尾的标记命中时，插件用 `controller.prompt(mode: 'queue')` 向派活方投一条回执：
+## 启动配置（launch-options.json）
 
-| 最终答复末尾的标记 | 回执 |
+落点：`$DSH_HOME/worksession-create/launch-options.json`；可用 `DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS` 整体改路径。`DSH_HOME` 缺省 `~/.dsh`。每次 `create_session` 都读这份文件。
+
+优先级：工具显式参数 > 配置文件 > 内置默认。配置写错（未知字段、类型不对、非法 `model` 等）整单报 `config-invalid`，不建会话。
+
+### 第一次生成时，模板初值来自宿主当时的默认参数
+
+文件不存在时，插件生成一份带整行 `//` 注释的模板。初值不是写死的占位值，而是生成那一刻读宿主「新建会话」的当前默认参数：
+
+- `model` ← 宿主当前默认模型（写成 `provider/model`）；
+- `effort` ← 该默认模型的推理档位；
+- `permission` ← 宿主当前默认权限档；
+- `team_mode` ← 宿主 agent teams 的默认开关；
+- `preset` 恒为 `auto`（不抄宿主默认档；跟随发生在每次派单那一刻）；
+- `workspace`、`folder`、`workDir` 为空串，`allowVariableWorkspace` 为 `false`。
+
+任一项读不到或读取抛错，只该项回落内置默认。**生成之后，这份 JSON 就是唯一事实源**：宿主默认再变化不会回写。要跟随就改文件，或删掉文件让它按当时宿主默认重新生成。
+
+有两个直接后果：模板若把当时的 `model` 抄成非空值，之后每一单都会按这个模型钉住，不再随宿主默认变化；想持续跟随宿主默认，把 `model` 留空。权限档同理：模板抄到的权限档会成为配置值，每单按它请求。
+
+### 字段
+
+| 字段 | 内置缺省 | 说明 |
+| --- | --- | --- |
+| `model` | `""` | 空 = 跟随宿主全局默认；非空 = 每单钉到该 `provider/model`。首次生成的模板可能已填入宿主当时默认 |
+| `effort` | `""` | 空 = 钉模型时沿用派活会话档位；只在模型被钉住时生效。首次生成的模板可能已填入宿主当时默认 |
+| `permission` | `"danger-full-access"` | 派出会话默认请求的权限档。首次生成的模板可能已填入宿主当时默认 |
+| `preset` | `"auto"` | `auto` = 每次派单取宿主当前默认档、没设才兜底 `standard`；`default` = 直接落 `standard`；其他 = 具体档名。首次生成恒为 `auto` |
+| `team_mode` | `false` | `true` = 每单开启 agent teams。首次生成的模板可能已取宿主默认 |
+| `allowVariableWorkspace` | `false` | `false` = 不接受调用方显式传 `workspace` / `folder`，只用本文件默认落点；`true` = 允许显式传，但 `folder` / `workDir` 仍须映射到所属已注册工作区 |
+| `workspace` | `""` | 默认工作区（id 或精确路径）；非空且无 `workDir` 时优先于 `folder`，会话真正挂入该工作区 |
+| `folder` | `""` | 默认文件夹；只在 `workspace` / `workDir` 为空时生效；落位时映射到包含它的已注册工作区 |
+| `workDir` | `""` | 默认落点目录；非空时优先于 `workspace` / `folder`；落位时同样映射到所属已注册工作区 |
+
+位置定序再写一遍：显式 `workspace` / `folder` > 配置 `workDir` > 配置 `workspace` > 配置 `folder`。四个都没有就报 `no-placement`。
+
+### 设置页
+
+宿主提供 Web 服务时，插件详情页里有一张设置表单，可改 9 个字段：`model`、`effort`、`permission`、`preset`、`team_mode`、`allowVariableWorkspace`、`workspace`、`folder`、`workDir`；`title` 是只读行，每单必带，不进配置。保存会先校验（未知字段、错类型、未知 preset / workspace、不存在的目录等一律拒绝且不写盘），再原子写入并回读核对。没有 Web 面板时直接编辑 `launch-options.json` 即可。
+
+## 派完自动回执
+
+派送时插件会把回执要求追加到提示词末尾：原 `prompt` 逐字保留在前，空一行、`---`、再附下面这段：
+
+```
+[回执要求] 禁弹窗；最终回复的最后一个非空行只写标记本身：[DISPATCH DONE] 或 [DISPATCH BLOCKED]（派单提示词已指定具体标记时，以它为准）。
+```
+
+这是给被派会话的提示词要求，不是硬拦截：插件不拦它调用弹窗类工具，模型也可能不遵守。没写标记就没有完成回执。
+
+### 完成回执
+
+一轮**正常收尾**（宿主报 `turn/end.reason.kind === 'completed'`）后，要同时满足以下条件才投完成回执：
+
+1. 这一轮结束后安静满 **120 秒**，期间没有新的一轮开始。新一轮开始会取消旧的等待，只在最后安静下来时判一次。
+2. 到点后宿主复核目标会话为 `idle`；报 `running`、认不出的状态都不投，留待重试。
+3. 它自己派出去的活都已停下：台账里 `dispatcherSessionId` 指向它、且不是它自己的子会话，宿主报 `idle` 才算停；解析不到（已销毁）也按已停算。只要还有一个不是 `idle` 就不投，留待重试。
+4. 它的最后一条助手消息正文末尾有终态标记。只看最后一条有文本的 `assistant` 消息（读未截断原文），取最后一个非空行，去掉首尾空白后必须以标记开头；标记后面去掉空白后只能为空或只剩行尾标点 `.。!！?？,，;；:：`。大小写敏感，正文中间引用不算。
+
+| 最终答复最后一个非空行 | 完成回执 |
 | --- | --- |
-| `[DISPATCH DONE]` | 投，整单完成 |
-| `[DISPATCH BLOCKED]` | 投，停住了、要人拍板 |
-| 两个都没有 | 不投（中间收工或忘写标记） |
+| `[DISPATCH DONE]` | 投；整单完成 |
+| `[DISPATCH BLOCKED]` | 投；停住了，需要人拍板或来救 |
+| `[NEEDS USER]` | 旧版兼容别名，照投并原样带出该标记；新派单的提示词只要求前两个 |
+| 都没有 | 不投；这一轮按无回执结清，不冒充完成 |
 
-只读最后一条 assistant 消息正文，从后往前第一个非空行必须恰好是标记；大小写敏感。异常收尾（`aborted` / `interrupted` / `error` / `blocked` / `max-tokens` 或认不出的原因）另投结局回执，不进静默窗口、不读正文。还在等自己派出的活就不算收口；派活方已读过终态就不再重投；回执走 `queue`，不打断派活方当前轮次。
+读不到正文、拿不到事件序号、最后几条事件里没有助手文本，也不投；正常收尾时会在回执账记为 `abandoned (unreadable)`，不冒充完成。没有标记的普通收尾同样不投、当场记废（`no-mark`），不会一直占着重试次数；下一轮真的带标记收工时再按新一轮判。
 
-回执目标是派活方的当前会话。默认按台账里的 `dispatcherSessionId` 投递；若运行环境提供 `worksession-identity` 身份服务，则由该服务解析 `dispatcherRef`（或台账旧字段、当前会话反查）得到权威目标。
+**已经读过就不重复推**：投递前比较台账里这一单的 `lastReadSeq`（读到哪了）与目标会话的终态位置。`lastReadSeq` 由 `read_session_transcript` 更新，不区分是谁读的；只要它已到终态，就跳过完成回执，并记下 `notifiedAt` 收口。只读到中间过程仍照常投。这条只适用于完成回执。
 
-#### 回执落盘与重启补投
+**回执长什么样**：首行永远完整、不参与截断，格式为
 
-回执债务先落盘再投递：`$DSH_HOME/worksession-create/receipt-outbox.json`（`DSH_WORKSESSION_CREATE_OUTBOX` 覆盖路径；`DSH_WORKSESSION_CREATE_OUTBOX_DISABLE=1` 关闭记账）。整份为 `ReceiptEntry[]`，临时文件 + 原子替换写入。条目记 `receiptId`、`sessionId`、`headSeq`、`dispatcherSessionId`、可选的 `dispatcherRef` / `deliveredTo` / `notifiedAt`、`status` 与时间戳。
+```
+[Dispatch receipt · <title>] <mark> · session <sessionId> · ended <YYYY-MM-DD HH:MM:SS> (turn N, reason: completed)
+```
 
-- `receiptId = <sessionId>@<headSeq>`，第二分量能读到终态消息时是事件序号，否则是收口时刻毫秒。
-- 记账点前移到 `turn/end`，不等 120 秒静默窗口；崩溃窗口缩到一次 `page` 读取。
-- 重启时 `installDispatchNotify()` 挂完 `session/event` 监听立刻 `reconcile()` 扫盘补投；另有单槽重试定时器。
-- 收口状态：`delivered`；`abandoned`（`dispatcher-gone` / `superseded` / `max-attempts` / `record-gone`）；`pending` 不按时间清理。
-- 重试退避：30s → 60s → 120s → 300s → 600s，之后固定 600 秒；单条最多 40 次。只清已关闭且超过 24 小时的账。
-- 回执账上限 100 条；超限按 `closedAt` 从最旧的收口账开始淘汰，`pending` 不丢。台账修剪丢弃的欠回执行会补 `abandoned (record-gone)` 终态账。
-- fail-open：回执账读不出、写不进只记日志，不打断当场投递。
+第二段起是**被派会话最终答复的原文**（去掉首尾空白），最多 12000 字符；超出会截断并提示用 `read_session_transcript` 取全文。也就是说完成回执会把最终答复搬进派活方上下文，发长报告时请在任务里要求它把正文落盘、回复只给摘要。
 
-### 宿主启动自检
+投递用 `controller.prompt(mode: 'queue')` 排给派活方，不打断它当前这一轮；带稳定的 `requestId`，同一张回执不会投两次。单次投递上限 10 秒。
 
-`installAutoResume(ctx)` 在宿主启动后延迟读盘上的接手指针，把「刚重启过、先读指针」投给指定会话；间隔 6s / 12s / 20s 重试，单次投递上限 10s，幂等判据防重复。`DSH_AUTORESUME_DISABLE` 可关闭；落点跟随 `$DSH_HOME/worksession-create`，可用 `DSH_AUTORESUME_STATE_DIR` 覆盖。
+### 异常收尾：结局回执
+
+`turn/end.reason.kind` 不是 `completed` 的，都算异常收尾：`aborted`、`interrupted`、`error`、`blocked`、`max-tokens`，以及缺失或认不出的原因（缺失或空白记 `unknown`；认不出的非空值原样保留，最长 40 字符，正文用兜底说明）。它们不等 120 秒，当场记一条结局账并投结局回执：
+
+- 首行标记是 `[DISPATCH ENDED: <kind>]`，不要求终态标记，不检查 `idle`、子会话或「已读免推」，也不写 `notifiedAt`。
+- 正文说明宿主报的结局；若读得到末条助手文本，会附一行「可能不完整的输出」（取最终答复第一个有内容的行，去掉行首 markdown 标记，最多 200 字符；英文标签仍是 `last output (may be partial)`；若该行本身是终态标记则不附）。读不到正文不影响投结局回执。
+- `blocked` 的提示是：会话停在等审批或答问，批下来宿主可能自己接着跑，别急着重派。其他结局提示：这条会话不会自己继续，要续跑用 `session_message` 续投同一条，或重新派一次。
+
+结局回执与完成回执走同一套投递、落盘与重试；同一单又收尾一次时，还没投出去的旧账会被新结局顶掉（`superseded`），只投最新那条。
+
+### 回执落盘与重试
+
+「欠派活方一条回执」先写进盘上的回执账，再投递。默认落点是 `$DSH_HOME/worksession-create/receipt-outbox.json`；若用 `DSH_WORKSESSION_CREATE_LEDGER` 把台账搬到别处，回执账默认跟着台账目录走；`DSH_WORKSESSION_CREATE_OUTBOX` 可单独指定路径。
+
+- 正常收尾的 `turn/end` 一到就把待办写进账（不等 120 秒）；异常收尾先落结局账再投。写入是临时文件 + 原子替换，读改写串行。
+- 插件加载并挂上会话事件监听后，立刻重试盘上还欠着的回执；之后用单槽定时器退避重试：30 秒 → 60 秒 → 120 秒 → 300 秒 → 600 秒，之后每 600 秒一次；单条重试最多 40 次，用尽记 `abandoned (max-attempts)`。
+- 状态有三种：`pending`（还欠着，不按时间清理）、`delivered`（已投出）、`abandoned`（放弃并记原因）。已收口的账保留 24 小时；总条数上限 100，`pending` 不参与淘汰，超限从最旧的已收口账丢起。
+- 放弃原因包括：派活方会话已不存在（`dispatcher-gone`）、被同一单更新的结局顶掉（`superseded`）、重试次数用尽（`max-attempts`）、台账修剪丢掉未记 `notifiedAt` 的单（`record-gone`）、正常收尾但没有终态标记（`no-mark`）、正文读不出来（`unreadable`）。
+- 回执账是尽力而为的持久化：读写失败只记日志，不使派送失败；没记上盘的那一张重启后无法补投，已记上但暂读不出的留待下次重试。`DSH_WORKSESSION_CREATE_OUTBOX_DISABLE=1` 可关掉落盘（进程内照旧尝试投递，但不退避重试，重启也不补投）。
+
+回执不是无条件必达：派活方会话已经不在、记账失败又遇上重启、重试耗尽等情况会放弃或补不了；能记的都会在回执账留下明确状态和原因，不把没投出去写成已送达。
+
+## 派送台账
+
+落点：`$DSH_HOME/worksession-create/dispatched-sessions.jsonl`，可用 `DSH_WORKSESSION_CREATE_LEDGER` 整体改路径。
+
+每次 `create_session` 成功追加一行 JSON：会话 id、标题、落位、派送时刻、原提示词开头 200 字、本次的选项记录（`preset` / `permission` / `approvalPolicy` / `model` / `effort` / `team_mode`，有值才记），以及回执目标 `dispatcherSessionId`（默认是派单会话；给了 `return_to` 则是解析后的目标）。启用 DSBot 身份行并认出目标所属 Bot 时还会记不透明的 `dispatcherRef`；用了 `return_to` 时记 `returnTo`。钉模型失败时 `model` 仍是请求值；预设被 agy 覆盖时会另记 `presetOverriddenFrom`。
+
+- 权限或 `team_mode` 在会话已建之后失败：归档会话、整单报错，并尝试补写一条带 `failed` 的台账（失败行只记当时已有的字段；写不进时错误会提示手动记下 id），便于事后找到那个空会话。提示词投递失败走另一条路：归档并报 `prompt-failed`，不写台账。
+- 读回会在台账追加已读位置（`lastReadSeq` / `lastReadAt`）；完成回执送达（或按已读免推跳过）后追加 `notifiedAt`，结局回执不写它。读取时同一 `sessionId` 以后写的为准，坏行跳过；文件不存在当空账，文件存在却读不出来如实报错，不当成空。
+- 台账写失败不使派送失败：会话已经建出来并在跑，结果带 `ledgerError` 并提示手动记下 session id。该单没进台账，之后不会被自动回执，也不会出现在 `list_dispatched_sessions` 里——回执只认台账里本插件派出去的会话。
+- 默认保留最近 100 个会话。超限时整份重写为最新 100 个；回执账仍在引用的会话保留，还会为保住至少 5 条已通知时长样本（`dispatchedAt` + `notifiedAt`）多留几条，所以实际条数可能多于 100。被剪掉且未记 `notifiedAt` 的派单（有派单方、非自派），会在回执账补一条 `abandoned (record-gone)`（关掉落盘时除外）。
+
+## 启动自检
+
+插件加载时若没设 `DSH_AUTORESUME_DISABLE=1`，会做一次重启接续检查：读盘上的接手指针，给指针指定的会话投一条唤醒消息。它只消费指针，不生成指针；没有指针就只记日志、安静跳过。
+
+- 目录：`DSH_AUTORESUME_STATE_DIR`，未设则 `$DSH_HOME/worksession-create`。指针文件 `restart-pending.json`，确认记录 `restart-pending.ack.json`。
+- 指针必须是 JSON 对象，且有非空字符串 `written_at` 与非空字符串 `notify_session_id`；缺任一就不投。目标只认 `notify_session_id`，不猜主会话、不遍历会话列表。
+- 首次在加载后约 6 秒尝试；只有投递失败才再试，间隔 12 秒、20 秒，最多三次。单次投递上限 10 秒；定时器 `unref`，不阻塞宿主启动或退出。
+- 投递走 `controller.prompt(mode: 'queue')`，不新建会话、不改会话状态，也不先 `resolveAgent`。唤醒正文固定为：`[重启自检] 宿主已重启（上一个宿主 pid …）。盘上有接手指针：<指针绝对路径> —— 先读它再动手，不要凭记忆。` 不抄指针正文。
+- 幂等只看 `written_at`：确认记录里的 `written_at` 不早于指针的就跳过。投递成功才写带 `written_at` 的确认；失败也写一份记录但不写 `written_at`，所以下次启动仍会重试。确认记录读不出、坏 JSON 或没有 `written_at`，都当作还没确认。
+- 关闭：`DSH_AUTORESUME_DISABLE=1`，在读任何文件前判断，连定时器都不注册。
 
 ## 防呆
 
-工具调用前由 `tools/pre-execute` 做机械检查，判据分两组：
+工具调用前由宿主的 `tools/pre-execute` 事件做机械检查，只涉及 `ops_bash` / `pwsh` / `bash`、`terminal_open` / `terminal_send`、`schedule_create`、`read_session_transcript`、`list_dispatched_sessions`；其他工具不碰。守卫自身出错一律放行，不挡无关调用。拒绝提示统一为中文「工具调用被拦下：<事实>；可以改为：<出路>」。
 
-- **A. 工作对话判据（2026-12-25 定）**：调用方会话出现在本插件台账的**被派目标**一侧（`record.sessionId`）就是工作对话；工作对话内部派生的子代理沿宿主 `subagents.rootOf` 或会话 header 的 `parentSession` 一并算进来。非工作会话（主 Bot 会话、用户会话等）一律不准开后台任务；工作对话照旧。
-- **B. 在途判据**：调用方作为派单方名下还有「未收到终态回执（无 `notifiedAt`）且目标仍在 running」的派单时，仍拦短定时器轮询与在途读限流；没有在途派单照旧放行。
+### 一、后台任务只给工作会话
+
+「工作对话」只看本插件台账：调用方会话出现在台账某条派送的**目标**一侧（`sessionId`）就算；它派生的子代理也算——先沿宿主 `subagents.rootOf` 追到子代理树根，没命中再沿 `origin: 'subagent'` 的 `parentSession` 链往上找（最多 32 层）。其余都是非工作会话：主会话、用户会话，以及它们派生的子代理。判据不读 DSBot 状态，也不依赖任何特定运行环境。
 
 | 场景 | 行为 |
 | --- | --- |
 | 非工作会话：`ops_bash` / `pwsh` / `bash` 带 `run_in_background: true` | 直接拒绝；带 `script_path` 也一样拒 |
 | 非工作会话：`terminal_open` / `terminal_send` | 直接拒绝，不做 sleep 文本扫描 |
-| 非工作会话：shell 命令含 ≥20 秒的 `sleep` / `Start-Sleep`（含复合命令） | 无条件拒绝，不看有没有在途派单。`script_path` 与 code-mode 内部的等待不扫，属已知残留 |
-| 工作对话（台账被派目标及其子代理）：后台任务、终端、前台长等待 | 放行；单件后台活跑完后用 `job_output({wait:true})` 取输出 |
-| 有在途派单时，`read_session_transcript` 读同一运行中目标（未 `full: true`） | 10 分钟内只放行第一次；再读被拒，提示结束本轮等回执或 `full: true` 看全文 |
-| 有在途派单时，`list_dispatched_sessions`（未 `full: true`） | 10 分钟内只放行第一次；再列被拒 |
-| 有在途派单时，`schedule_create` 建 `this_session` 的短定时器（下一次触发 ≤10 分钟或 `FREQ=SECONDLY` / `MINUTELY`） | 拒绝，提示等回执自动到达；`new_once` / `new` 与远期定时器照常 |
+| 非工作会话：shell `command` 含单个 ≥20 秒的 `sleep` / `Start-Sleep` 时长（含复合命令） | 无条件拒绝，不看有没有在途派单。`script_path` 内部、code-mode 内部与变量时长的等待不扫，属已知残留 |
+| 非工作会话：前台短命令、短等待 | 放行 |
+| 工作对话（台账目标及其子代理）：后台任务、终端、前台长等待 | 放行；单件后台活跑完后用 `job_output({wait: true})` 取输出。工作对话自己还有在途派单时，这三类照样放行 |
 
-拒绝统一为中文提示「工具调用被拦下：<事实>；可以改为：<出路>」。限流状态在内存里，进程重启即清空。守卫自身异常一律放行，不挡无关工具。
+### 二、在途派单期间少轮询
 
-## 失败时的行为（fail-closed）
+「在途」指调用方作为 `dispatcherSessionId` 的派单里，还有没记 `notifiedAt`、且目标此刻被宿主报为 `running` 的。结局回执不写 `notifiedAt`，所以异常收尾后目标若仍 `running`，仍算在途。
 
-| 情况 | 结果 |
-| --- | --- |
-| 开关关闭时显式传 `workspace`/`folder` | 报 `workspace-override-disabled`，不建会话 |
-| 文件夹不存在 / 不在任何已注册工作区内 | 报错（`folder-outside-workspace` 等），不建会话 |
-| 工作区认不出 | 报错，不回落默认工作区 |
-| `workspace`/`folder` 都给或都不给、无默认位置 | 报错（`no-placement` 等） |
-| `preset` 宿主不认 / 损坏 | 报错，不建会话 |
-| `requires` 缺能力（含 MCP 工具名）或标签未知 | 报 `preset-surface-missing` / `requires-unknown`，不建会话 |
-| 宿主给不出预设声明清单 | 报错，不建会话 |
-| `model` 不是 `provider/model` | 报 `model-invalid`，不建会话 |
-| `launch-options.json` 写错或读不出 | 报 `config-invalid`，不建会话 |
-| `team_mode: true` 但宿主无该能力或开启失败 | 归档会话，整单报错，补写失败台账 |
-| 显式 `model` 钉死失败 | 不阻断投递，回执带 `modelNote` |
-| 未传 `model`、回读宿主默认失败 | 不阻断，回执不带 `model` 字段 |
-| 显式 `auto` 且宿主名单没有 | 报 `host-missing`，不建会话 |
-| 宿主缺所需服务 | 报错并列出缺哪几项 |
-| 权限档设不上 / 审批策略写不进 | 归档会话，整单报错 |
-| 提示词投递失败 | 归档会话，如实报错 |
+- `list_dispatched_sessions`（非 `full`）：有在途派单时，同一调用方 10 分钟内只放行第一次；再列被拒，提示等回执自动到达。
+- `read_session_transcript`（非 `full`）：读一个仍在运行、尚未回执的台账目标时，同一调用方对同一目标 10 分钟内只放行第一次；再读被拒。目标已停、完成回执已处理（记了 `notifiedAt`）或不在台账则放行；这一条不要求调用方还有别的在途派单。
+- `schedule_create`：有在途派单时，短定时器被拒——判据只看 rrule 的 `DTSTART` 不晚于当前时刻 +10 分钟（过去的时间也算），或 `FREQ` 为 `SECONDLY` / `MINUTELY`；`target` 为 `new` / `new_once` 除外。没有 `DTSTART` 的非高频规则、以及 `DTSTART` 在 10 分钟之后的照常。
+- `full: true` 绕过读与列表的限流，但不改变返回内容或条数。
+- 限流状态在内存里，进程重启即清空；被拒的那次不刷新窗口。
 
-插件只 `inject: ['tools']`，其余宿主服务走 `ctx.get()` 宽容路径，所以缺服务时能报出可读错误而不是整棵插件树加载失败。
+## DSBot 身份解析（同包可选行）
 
-## 装
+核心不依赖 DSBot。`cordis.patch.yml` 随包声明两行：核心行 `worksession-create`（`dsh-worksession-create`）与可选的身份行 `dsbot-identity`（`dsh-worksession-create/dsbot`）。身份行在插件页可单独开关。
 
-推荐以链路方式装进 profile：在 profile 目录的 `package.json` 里把本插件目录加入 `dependencies`（`"dsh-worksession-create": "link:<本插件目录的绝对路径>"`），并把 `dsh-worksession-create` 加进 `dsh.profile.bundles`。装完需重启 DSH。
+身份行只在能读出 DSBot 的 Bot 状态时才挂载：默认读 `$DSH_HOME/bot/state.json`（`DSH_BOT_STATE_PATH` 可覆盖），要求 JSON 里有对象形态的 `bots` 表。没有 DSBot、状态文件读不出或坏掉、这一行被关掉，都不会挂载、不报错，核心只走通用路径。它只读状态，不写。
 
-`cordis.patch.yml` 负责挂载：
+启用且 DSBot 在场时：
+
+- `return_to` 可以写 Bot 的 id、名称、角色、别名或当前会话 id（大小写不敏感）：命中 Bot 且有当前会话时，解析到该会话；命中 Bot 但此刻没有当前会话时，退回 Bot 的 id（不报错，但通常不是有效会话，回执可能记 `abandoned (dispatcher-gone)`）。显式 `session-…` 仍照收；完全没命中且不是 `session-` 开头时报 `unknown-return-target`，不建会话。
+- 派单时若能认出目标所属的 Bot（未给 `return_to` 时是派活会话所属的 Bot；给了则看解析后的回执目标），就记下它的 id（`dispatcherRef`，不透明引用）。回执优先投给该 Bot 此刻的会话，而不是派单那一刻的旧会话 id；派活方换了当前会话也能送到。
+- 若台账记着派单 Bot，但该 Bot 已不存在或此刻没有会话：只要旧会话还能被宿主解析，就先向它兜底投一次，同时保留待回执继续重试，不静默结清；旧会话也不在时，尝试按 `returnTo` 重新解析，仍不行就记 `abandoned (dispatcher-gone)`。
+- 身份行未挂载或未启用时：`return_to` 只认 `session-…` 字面；回执按台账的 `dispatcherSessionId` 投。
+
+## 数据落点与环境变量
+
+默认数据目录：`$DSH_HOME/worksession-create`，`DSH_HOME` 缺省 `~/.dsh`。路径运行时计算，文档与代码里不写本机路径。
+
+| 变量 | 作用 | 默认 |
+| --- | --- | --- |
+| `DSH_HOME` | DSH 数据根；插件数据目录在其下 | `~/.dsh` |
+| `DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS` | 改启动配置路径 | `<数据目录>/launch-options.json` |
+| `DSH_WORKSESSION_CREATE_LEDGER` | 改派送台账路径 | `<数据目录>/dispatched-sessions.jsonl` |
+| `DSH_WORKSESSION_CREATE_OUTBOX` | 改回执账路径 | 与台账同目录的 `receipt-outbox.json` |
+| `DSH_WORKSESSION_CREATE_OUTBOX_DISABLE` | `=1` 关闭回执账落盘；进程内照旧尝试投递，但不退避重试，重启不补投 | 未设置 |
+| `DSH_WORKSESSION_CREATE_MARK_FLUSH_MS` | 台账已读/已通知标记的合并落盘窗口，夹在 100–5000 毫秒 | `600` |
+| `DSH_AUTORESUME_DISABLE` | `=1` 关闭启动自检 | 未设置 |
+| `DSH_AUTORESUME_STATE_DIR` | 改接手指针与确认记录的目录 | `<数据目录>` |
+| `DSH_BOT_STATE_PATH` | 改 DSBot 状态文件路径（只给可选身份行读） | `$DSH_HOME/bot/state.json` |
+
+配置的落点只由 `DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS` 或 `DSH_HOME` 决定，不跟着台账搬；启动自检目录只由 `DSH_AUTORESUME_STATE_DIR` 或 `DSH_HOME` 决定，也不跟台账搬；回执账默认跟着台账目录走。
+
+## 安装与设置
+
+要求 DSH `^0.3.0-rc.2`（见 `package.json` 的 `engines.dsh`）。
+
+推荐以链路方式装进 profile：在 profile 目录的 `package.json` 里把本插件目录加入 `dependencies`：
+
+```json
+"dsh-worksession-create": "link:<本插件目录的绝对路径>"
+```
+
+并把 `dsh-worksession-create` 加进 `dsh.profile.bundles`。装完需要重启 DSH（重启由用户执行）。`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/cordis` 由宿主加载时提供，不必在 profile 里另装。
+
+`cordis.patch.yml` 随包挂载两行：
 
 ```yaml
 - insert:
     - id: worksession-create
       name: dsh-worksession-create
+    - id: dsbot-identity
+      name: dsh-worksession-create/dsbot
 ```
+
+第一行是核心，必须有；第二行是 DSBot 身份解析，不用 DSBot 时可留可关，没有 DSBot 状态时它惰性不挂载。装好第一次用：到插件详情页配默认落点，或打开 `allowVariableWorkspace`，否则 `create_session` 会报 `no-placement`。
+
+## 失败边界
+
+位置、参数或配置不成立时，**不建会话**，直接返回可读错误；会话已建之后才失败的步骤，能归档就归档，并如实报错。
+
+| 情况 | 结果 |
+| --- | --- |
+| 缺 `title` / `prompt` | 报 `missing-title` / `missing-prompt`，不建会话 |
+| `allowVariableWorkspace: false` 时显式传位置 | 报 `workspace-override-disabled`，不建会话 |
+| `workspace` / `folder` 都给，或都没给且配置无默认位置 | 报 `two-placements` / `no-placement`，不建会话 |
+| 文件夹不存在 / 不在任何已注册工作区内 | 报 `folder-missing` / `folder-outside-workspace`，不建会话 |
+| 工作区认不出 | 报 `workspace-unknown`，不回落默认工作区 |
+| `launch-options.json` 写错或读不出 | 报 `config-invalid`，不建会话。首次模板写不出只记日志，本次按内置默认走 |
+| `preset` 未知 / 损坏；`auto` 取到的宿主默认档未知 / 损坏 | 报 `preset-unknown` / `preset-broken`，不建会话 |
+| `requires` 形状错 / 条目认不出 / 宿主给不出声明 / 缺能力（含 MCP） | 报 `requires-invalid` / `requires-unknown` / `preset-surface-unreadable` / `preset-surface-missing`，不建会话 |
+| `model` 不是 `provider/model` | 显式传报 `model-invalid`，配置里报 `config-invalid`，不建会话 |
+| 工具显式给权限档或配置为非默认权限档，但宿主没有 `commands.execute`；要 `auto` 但宿主名单明确没有或没有 approval 服务 | 报 `host-missing`，不建会话 |
+| `return_to` 解析不出 | 报 `unknown-return-target`，不建会话 |
+| `return_to` 命中 DSBot 的 Bot，但该 Bot 此刻没有当前会话 | 退回 Bot 的 id 继续建会话；回执目标通常不是有效会话，可能记 `abandoned (dispatcher-gone)` |
+| 宿主缺建会话必需的服务 | 报 `host-missing` 并列出缺哪几项，不建会话 |
+| 会话已建，但权限档设不上 / `auto` 或受限档的审批策略写不进 / `team_mode` 开不了 | 归档会话，整单报错，并尝试补写 `failed` 台账（台账也写不进时错误会提示手动记下 id）；归档失败会在错误里说明会话可能还在列表 |
+| 会话已建，但提示词投递失败 | 归档会话，报 `prompt-failed`，不写台账；归档失败同样说明 |
+| 显式或配置了 `model`，但 `selectModel` 失败或宿主没有该能力 | 不阻断投递；结果带 `modelNote` 提醒可能落回宿主默认，台账仍记请求的模型 |
+| 没钉模型，回读宿主实际模型失败 | 不阻断；结果与台账不记 `model`，会话仍按宿主默认运行 |
+| 标题改名失败 | 不阻断；结果注明会话保留默认标题 |
+| 台账写失败 | 派送仍成功；结果带 `ledgerError` 并提示手动记下 session id；该单不会自动回执，也不进列表 |
+| 回执投不出去 | 留 `pending` 退避重试；派活方不在、被顶掉、重试耗尽等记 `abandoned` 及原因，不冒充送达 |
+| 防呆拦截 | 该次工具调用被拒、命令未执行；守卫自身异常放行 |
+
+## 不做什么
+
+- **不绑定 DSBot**。核心不读 Bot 状态、不要求主 Bot 会话；DSBot 身份行只是可选增强。
+- **不替代宿主的会话与权限系统**。不绕过权限档，不替用户批准工具调用；`auto` 下宿主仍会审查每次工具调用，拒绝就是拒绝。
+- **不做后台轮询、进度扫描、deadline 兜底或自动催办**。过期与否由用户自己看，用户手动处理也算结局。插件只在会话收尾事件、未完成回执的退避重试、启动自检的有限尝试上动作。
+- **不替被派会话自动续跑或重新派单**。`session_message` 由调用方显式调用；回执只通知派活方，不会替它把活接着干。启动自检只按已有指针给指定会话投一条唤醒消息，不新建会话。
+- **不硬拦被派会话的工具调用**。终态标记是提示词层面的要求，模型可能不遵守；没标记就没有完成回执。
+- **不保证 `requires` 的运行时可用性**。它只核对预设声明面，不保证新会话启动后某个工具一定调得通；MCP 工具不在预设声明面内。
+- **不生成未分组会话**。`folder` / `workDir` 必须映射到已注册工作区。
+- **不生成接手指针**。启动自检只读取已有的 `restart-pending.json`，本插件不写这份指针。
+- **不保存完整转写**。台账只记派送元数据与提示词开头，回执账只记待办状态与元数据；正文在宿主会话里，按需读回。
+- **不承诺回执无条件必达**。派活方已不在、记账失败又重启、重试耗尽等情况会放弃或无法补投；能记的都会留下明确状态，不假装成功。
+
+## 已知文案出入（以实现为准）
+
+下面几处工具说明或回显文案比实现旧，先把实际行为写清：
+
+- `read_session_transcript` 的工具说明与限流拒绝提示把 `full: true` 说成「取全文 / 看全文」；`list_dispatched_sessions` 的 `full` 同样只用于限流豁免。实际两者都不因 `full` 改变返回内容、条数或截断；要更多内容请增大 `last`。
+- `session_message` 在宿主报 `idle` 时实际用 `queue` 续投，但工具回显仍按「未报状态、按仍在跑处理」的旧文案输出（会说 steered，并提示本应另开会话），`targetState` 标 `unreported`。以实际投递模式与上文行为为准。
+- `create_session` 的工具说明把省略 `permission` 写成固定 `danger-full-access`，`return_to` 只写成 `session-…` 与完成回执；实际权限按配置与宿主能力规则走（见「权限档」），`return_to` 同时接结局回执、在 DSBot 身份行在场时接 Bot 身份，并决定台账 `dispatcherSessionId` 及 effort / agy 参照的目标会话。
+- agy 守门覆盖预设时，`presetNote` 的依据一律写「本次调用显式传入」，即使档名来自配置；最终落座 `standard` 与覆盖事实不受影响。
 
 ## 开发
 
 ```bash
-bun run build         # src/*.ts → index.js；@deepseek-ai/dsh-tools 与 @deepseek-ai/cordis 保持 external
-bun run build:client  # 重建 dist/client.js
-bun test              # 单元测试 + 构建产物冒烟测试；改了 src 先 build 再跑
+bun run build         # src/index.ts → index.js，并重建 dist/dsbot.js；宿主包保持 external
+bun run build:client  # 重建 dist/client.js（改了 client/ 或构建脚本后要跑）
+bun test              # 单元测试 + 构建产物冒烟；改了 src 先 build 再跑
 ```
-
-`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/cordis` 由宿主在加载时提供，不在 profile 的 `node_modules` 里；本仓测试用 `test/stubs/` 下的替身，`tsconfig.json` 的 `paths` 只为本机开发映射过去。
-
-## 边界
-
-- 数据目录默认 `$DSH_HOME/worksession-create`（`DSH_HOME` 缺省 `~/.dsh`）；`DSH_WORKSESSION_CREATE_LEDGER` 只搬台账，`DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS` 只搬配置，`DSH_WORKSESSION_CREATE_OUTBOX` 只搬回执账。
-- 代码与文档里不写本机路径；路径运行时由 `$DSH_HOME` 或环境变量算出。
-- 派出的提示词走 `queue`，补话在会话还在跑时走 `steer`、停下续投走 `queue`，回执走 `queue`。
-- `requires` 判的是预设声明面，不保证运行时工具一定可调用；MCP 工具不在预设声明面内。
 
 ## 许可
 
