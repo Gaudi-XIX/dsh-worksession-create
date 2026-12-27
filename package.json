@@ -34,7 +34,8 @@
     "dist/client.js",
     "locale",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "bun build src/index.ts --target=node --format=esm --outfile=index.js --external @deepseek-ai/dsh-tools --external @deepseek-ai/cordis && bun run build:dsbot",

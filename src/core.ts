@@ -406,10 +406,10 @@ function resolveDefaultPermission(ctx: HostCtx, options: SessionOptions): string
   // 没有命令服务就设不了档：保持不传，吃宿主默认（本机默认就是全权限）。这条与 preflightOptions
   // 的约定一致——会话选项是可选能力，缺了不该拦住「不传参的派活」。
   if (typeof ctx.commands?.execute !== 'function') {
-    return 'this harness has no commands.execute, so no permission preset was set; the Session runs at the host default.'
+    return 'the `permission` option was omitted, launch-options.json kept the built-in default, and this harness has no commands.execute, so no permission preset was set; the Session runs at the host default.'
   }
   options.permission = FULL_PERMISSION
-  return 'the `permission` option was omitted, so the Session was opened at "' + FULL_PERMISSION + '" (a permission preset is chosen only when `permission` is given).'
+  return 'the `permission` option was omitted and launch-options.json kept the built-in default, so the Session was opened at "' + FULL_PERMISSION + '".'
 }
 
 
@@ -1032,7 +1032,9 @@ export async function createSessionIn(
     ? (options.preset === undefined && !autoLanded ? undefined : chosen.effectivePreset)
     : await resolvePreset(ctx, presetGate.presetInput ?? 'standard')
   const effectivePreset = preset ?? chosen.effectivePreset
-  const presetSource: PresetSource = presetGate.overriddenFrom === undefined ? chosen.source : 'tool'
+  // agy 覆盖只改写最终落座值与原档记录，不改变档位来源：配置点名的仍记 config，工具显式传入的才记 tool；
+  // presetNote 的依据必须与真实来源一致，否则会把配置档说成「本次调用显式传入」。
+  const presetSource: PresetSource = chosen.source
   const presetNote = presetNoteOf(effectivePreset, presetSource, presetGate.overriddenFrom)
   // requires 的核对落在建会话之前：声明面缺失、不可读、缺项都整单失败，不留一个空会话。
   await assertRequiredSurfaces(ctx, options.requires, effectivePreset)
@@ -1904,7 +1906,7 @@ export async function readSessionIn(
 // 宿主自身实现里的两处先例（逐字引用；来源是宿主运行态产物，不在本仓）：
 //   `if (request.mode === "steer") agent.steer(message); else agent.followup(message);`
 //   `if (request.action.kind === "steer" && (target !== "next-turn" || agent.status !== "running")) throw new RemoteError("session/steer-unavailable", …)`
-// 说明 steer 只对**还在跑**的会话成立——正是本函数下面那条 idle 拒投判据的理由。
+// 说明 steer 只对**还在跑**的会话成立；宿主报 idle 时改走 queue，把原话排回同一条会话。
 // 另两处生产先例：①本插件 createSessionIn 用同一条通道投新会话的第一条（mode:'queue'，新会话还没跑）；
 // ②宿主 0.2.3 `src/host/channel.js:422` 的 'send' 分支对**已存在**的会话调的也是同一个方法。
 // 所以这里不新造旁路，只把这条现成通道开成一个工具。
@@ -1919,11 +1921,16 @@ export type MessageResult = {
   /** 台账读不出来时的原因；不影响投递，但要如实带出去。 */
   ledgerError?: string
   /**
-   * 投递那一刻目标会话的宿主状态。`running` = 还在跑，这条补话进的是在飞的那一轮；
-   * `unreported` = 宿主没报状态，只能当它还在跑（要如实告诉调用方）。
-   * 宿主报 `idle` 的情况不会走到这里——那种投递在闸门处就被拒了。
+   * 实际交给宿主的投递模式：宿主报 `running` 用 `steer`（插进正在跑的那一轮）；
+   * 宿主报 `idle` 用 `queue`（排回同一条会话，等下一轮接着做）；
+   * 宿主没报状态时按仍在跑处理，用 `steer`，但 `targetState` 标 `unreported`，不冒充已知状态。
    */
-  targetState: 'running' | 'unreported'
+  mode: 'steer' | 'queue'
+  /**
+   * 投递那一刻宿主报告的目标状态：`running` = 还在跑；`idle` = 这一轮已停；
+   * `unreported` = 宿主没报状态（或报了认不出的值）。不把未知写成 idle，也不把 idle 写成未知。
+   */
+  targetState: 'running' | 'idle' | 'unreported'
 }
 
 // 补话只需要两项能力，不该被建会话所需的其余服务连坐。
@@ -1985,11 +1992,12 @@ export async function messageSessionIn(
   // 终态标记只决定这一轮要不要向派活方发回执，不决定会话能不能继续；
   // 这里只看宿主状态，不替调用方判断这条消息的语义。
   const hostStatus = resolved.agent?.status
-  let mode: 'steer' | 'queue' = 'steer'
-  if (hostStatus === 'idle') {
-    mode = 'queue'
-  }
-  const targetState: 'running' | 'unreported' = hostStatus === 'running' ? 'running' : 'unreported'
+  const targetState: MessageResult['targetState'] = hostStatus === 'running'
+    ? 'running'
+    : hostStatus === 'idle'
+      ? 'idle'
+      : 'unreported'
+  const mode: MessageResult['mode'] = targetState === 'idle' ? 'queue' : 'steer'
 
   let outcome: unknown
   try {
@@ -2005,15 +2013,15 @@ export async function messageSessionIn(
   } catch (error) {
     throw new SessionCreateError('message-failed', `the message did not go into Session "${sessionId}" (${reasonOf(error)}); nothing was delivered.`)
   }
-  // 宿主明确回 false = 拒收。其余（true / undefined / 认不出的形状）按已受理处理，
-  // 但对外只说「已插进正在跑的那一轮」（mode:'steer'），不说「它看过了」——后者只有读回才能证明。
+  // 宿主明确回 false = 拒收。其余（true / undefined / 认不出的形状）按已受理处理：
+  // 回执只说实际用的投递模式与宿主报告的状态，不说「它看过了」——后者只有读回才能证明。
   // 宿主在「这一轮已经收口」时会抛 session/agent-busy 或 session/steer-unavailable：
   // 那种情况走下面 message-failed 分支如实报错，不假装投进去了。
   if (outcome === false) {
     throw new SessionCreateError('message-refused', `the harness refused the message for Session "${sessionId}"; nothing was delivered.`)
   }
 
-  return { sessionId, targetState, ...(title === undefined ? {} : { title }), ...(placement === undefined ? {} : { placement }), ...(ledgerError === undefined ? {} : { ledgerError }) }
+  return { sessionId, mode, targetState, ...(title === undefined ? {} : { title }), ...(placement === undefined ? {} : { placement }), ...(ledgerError === undefined ? {} : { ledgerError }) }
 }
 
 export type DispatchLine = {

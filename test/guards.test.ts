@@ -211,6 +211,13 @@ describe('在途转录/台账限流', () => {
     const reason = (second.result as { reason: string }).reason
     expect(reason).toContain('可以改为')
     expect(reason).not.toMatch(NEUTRAL_FORBIDDEN)
+    // 提示必须按真实行为写：full 只绕过在途限流，不是取全文；要更多内容用更大的 last（1..200）。
+    expect(reason).toContain('full: true')
+    expect(reason).toContain('只绕过在途限流')
+    expect(reason).toContain('不改变返回条数或截断')
+    expect(reason).toContain('last（1..200）')
+    expect(reason).not.toMatch(/取全文|看全文|全文/)
+    expect(reason).not.toContain('用户明确要求')
     expect((await env.invoke('read_session_transcript', { sessionId: 'session-target-10', full: true })).allowed).toBe(true)
   })
 
@@ -242,8 +249,17 @@ describe('在途转录/台账限流', () => {
     const second = await env.invoke('list_dispatched_sessions', {})
     expect(second.allowed).toBe(false)
     expect((second.result as { info: { name: string } }).info.name).toBe(THROTTLE_NOTICE_KIND)
-    expect((second.result as { reason: string }).reason).toContain('可以改为')
-    expect((second.result as { reason: string }).reason).not.toMatch(NEUTRAL_FORBIDDEN)
+    const reason = (second.result as { reason: string }).reason
+    expect(reason).toContain('可以改为')
+    expect(reason).not.toMatch(NEUTRAL_FORBIDDEN)
+    // 列表提示同样按真实行为写：full 只绕过在途限流，不改变返回内容；要看更多调大 limit 或用 all。
+    expect(reason).toContain('full: true')
+    expect(reason).toContain('只绕过在途限流')
+    expect(reason).toContain('不改变返回内容')
+    expect(reason).toContain('limit（1..20）')
+    expect(reason).toContain('all: true')
+    expect(reason).not.toMatch(/取全文|看全文|全文/)
+    expect(reason).not.toContain('用户明确要求')
     expect((await env.invoke('list_dispatched_sessions', { full: true })).allowed).toBe(true)
     expect((await env.invoke('list_dispatched_sessions', {}, WORK)).allowed).toBe(true)
   })

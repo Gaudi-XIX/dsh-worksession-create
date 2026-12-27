@@ -463,14 +463,14 @@ function nonWorkSleepRefusal(hit: SleepHit, thresholdSeconds: number): string {
 function readThrottleNotice(target: string): string {
   return (
     `工具调用被拦下：目标会话 ${target} 仍在运行、这一单还没收到终态回执，且 10 分钟内已经读过一次；` +
-    '回执会在它跑完时自动到达，可以改为：结束本轮等回执；用户明确要求看全文时，用 read_session_transcript 并带上 full: true。'
+    '回执会在它跑完时自动到达，可以改为：结束本轮等回执；确实还要再读时，用 read_session_transcript 并带上 full: true——full 只绕过在途限流，不改变返回条数或截断；要更多内容请用更大的 last（1..200）。'
   )
 }
 
 function listThrottleNotice(): string {
   return (
     '工具调用被拦下：本会话还有在途派单、还没收到终态回执，且 10 分钟内已经列过一次；' +
-    '回执会自动到达，可以改为：结束本轮等回执；用户明确要求时，用 list_dispatched_sessions 并带上 full: true。'
+    '回执会自动到达，可以改为：结束本轮等回执；确实还要再列时，用 list_dispatched_sessions 并带上 full: true——full 只绕过在途限流，不改变返回内容；要看更多请调大 limit（1..20），或用 all: true 列全量。'
   )
 }
 

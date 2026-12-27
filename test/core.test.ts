@@ -949,6 +949,8 @@ describe('会话选项：agent preset 与权限模式', () => {
     expect(calls.create[0].agentPreset).toBe('standard')
     expect(result.preset).toBe('standard')
     expect(result.presetOverriddenFrom).toBe('ptc')
+    // 工具显式传入的档被覆盖：依据仍写「本次调用显式传入」，不能写成配置来源。
+    expect(result.presetNote).toBe('agy 会话强制 standard（原档 ptc 已覆盖；依据：本次调用显式传入）')
     // 覆盖不能把拼写错误吞成 standard：请求值先照常过 resolvePreset。
     const error = (await createSessionIn(ctx, { ...base, preset: 'nope', model: 'agy/claude-sonnet-4' }).catch(e => e)) as SessionCreateError
     expect(error.code).toBe('preset-unknown')
@@ -991,6 +993,9 @@ describe('会话选项：agent preset 与权限模式', () => {
       expect(calls.create[0].agentPreset).toBe('standard')
       expect(result.preset).toBe('standard')
       expect(result.presetOverriddenFrom).toBe('ops-ptc')
+      // 配置点名的档被覆盖：依据必须保留真实来源 launch-options.json，不能写成「本次调用显式传入」。
+      expect(result.presetNote).toBe('agy 会话强制 standard（原档 ops-ptc 已覆盖；依据：launch-options.json 的 preset）')
+      expect(result.presetNote).not.toContain('本次调用显式传入')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -1511,15 +1516,8 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
     records: [{ event: { type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } } }],
   })
   const idleAgent = (sessionId: string) => ({ agent: { session: { id: sessionId }, status: 'idle' } })
-  const expectIdleRejected = async (ctx: HostCtx, calls: Calls, sessionId: string, ledger = TEST_LEDGER) => {
-    const error = await messageSessionIn(ctx, { sessionId, message: '继续' }, { ledger }).catch(e => e)
-    expect(error).toBeInstanceOf(SessionCreateError)
-    expect(error.code).toBe('session-idle')
-    expect(error.message).toContain('create_session')
-    expect(calls.prompt).toEqual([])
-  }
 
-  test('A1 idle + 台账在途 + 末条无终态标记 → queue 续投原话，targetState 如实标 unreported', async () => {
+  test('A1 idle + 台账在途 + 末条无终态标记 → queue 续投原话，结果如实标 mode queue / targetState idle', async () => {
     const sessionId = uniq('a1')
     await seed(sessionId)
     const message = '继续把上一轮没做完的做完'
@@ -1529,7 +1527,8 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
       page: () => pageOf('还在查，未收口'),
     })
     const result = await messageSessionIn(ctx, { sessionId, message }, opts)
-    expect(result.targetState).toBe('unreported')
+    expect(result.mode).toBe('queue')
+    expect(result.targetState).toBe('idle')
     expect(calls.prompt).toHaveLength(1)
     expect(calls.prompt[0]).toMatchObject({ sessionId, mode: 'queue' })
     expect(calls.prompt[0].content).toEqual([{ type: 'text', text: message }])
@@ -1544,7 +1543,8 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
       page: () => pageOf('[DISPATCH DONE]。'),
     })
     const result = await messageSessionIn(ctx, { sessionId, message: '继续调研第二阶段' }, opts)
-    expect(result.targetState).toBe('unreported')
+    expect(result.mode).toBe('queue')
+    expect(result.targetState).toBe('idle')
     expect(calls.prompt).toHaveLength(1)
     expect(calls.prompt[0]).toMatchObject({ sessionId, mode: 'queue' })
   })
@@ -1558,6 +1558,8 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
       page: () => pageOf('已完成上一轮'),
     })
     const result = await messageSessionIn(ctx, { sessionId, message: '追问一个技术细节' }, opts)
+    expect(result.mode).toBe('queue')
+    expect(result.targetState).toBe('idle')
     expect(calls.prompt).toHaveLength(1)
     expect(calls.prompt[0]).toMatchObject({ sessionId, mode: 'queue' })
   })
@@ -1576,15 +1578,27 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
       resolveAgent: () => ({ agent: { session: { id: 'session-live' }, status: 'running' } }),
     })
     const result = await messageSessionIn(ctx, { sessionId: 'session-live', message: '别动 E:/sample-repo 那个分支' }, opts)
+    expect(result.mode).toBe('steer')
     expect(result.targetState).toBe('running')
     expect(calls.prompt).toHaveLength(1)
     expect(calls.prompt[0]).toMatchObject({ sessionId: 'session-live', mode: 'steer' })
   })
 
-  test('宿主没报状态 → 照投，但如实标 unreported（不冒充「它在跑」）', async () => {
-    const { ctx } = fakeCtx({ resolveAgent: () => ({ agent: { session: { id: 'session-x' } } }) })
+  test('宿主没报状态 → 用 steer 照投，mode steer / targetState unreported（不冒充 running 或 idle）', async () => {
+    const { ctx, calls } = fakeCtx({ resolveAgent: () => ({ agent: { session: { id: 'session-x' } } }) })
     const result = await messageSessionIn(ctx, { sessionId: 'session-x', message: 'm' }, opts)
+    expect(result.mode).toBe('steer')
     expect(result.targetState).toBe('unreported')
+    expect(calls.prompt).toHaveLength(1)
+    expect(calls.prompt[0]).toMatchObject({ sessionId: 'session-x', mode: 'steer' })
+  })
+
+  test('宿主报了认不出的状态 → 同样按未报告处理：steer 投，targetState unreported', async () => {
+    const { ctx, calls } = fakeCtx({ resolveAgent: () => ({ agent: { session: { id: 'session-weird' }, status: 'hibernating' } }) })
+    const result = await messageSessionIn(ctx, { sessionId: 'session-weird', message: 'm' }, opts)
+    expect(result.mode).toBe('steer')
+    expect(result.targetState).toBe('unreported')
+    expect(calls.prompt[0]).toMatchObject({ sessionId: 'session-weird', mode: 'steer' })
   })
 
   test('宿主不认识的会话 → 拒投', async () => {

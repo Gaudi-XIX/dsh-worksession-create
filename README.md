@@ -94,9 +94,9 @@ MCP 工具（`mcp__…`）挂在 profile 层，不属任何预设的声明面，
 
 给一个已存在的会话补一条消息，不新建会话、不改会话状态。原样投递，不追加回执要求段。
 
-- 宿主报 `running`：用 `mode: 'steer'` 插进正在跑的那一轮，它下一步就读到，不用等这一轮结束。
-- 宿主报 `idle`：用 `mode: 'queue'` 把原话排回同一条会话接着做，不另开、不重放整段历史。末条有没有终态标记、台账里在不在途，都不拦续投。结果仍标 `targetState: unreported`（只有 running / unreported 两种取值，不冒充宿主说它还在跑）。
-- 宿主没报可识别的状态：按仍在跑处理，用 `steer` 投，结果标 `targetState: unreported`。
+- 宿主报 `running`：用 `mode: 'steer'` 插进正在跑的那一轮，它下一步就读到，不用等这一轮结束。结果标 `mode: 'steer'`、`targetState: 'running'`；回显才说 Steered。
+- 宿主报 `idle`：用 `mode: 'queue'` 把原话排回同一条会话接着做，不另开、不重放整段历史。末条有没有终态标记、台账里在不在途，都不拦续投。结果标 `mode: 'queue'`、`targetState: 'idle'`；回显说已排回同一条 idle 会话，不说 Steered。
+- 宿主没报可识别的状态：按仍在跑处理，用 `steer` 投（`mode: 'steer'`），结果标 `targetState: 'unreported'`；回显只说宿主没报状态、无法确定此刻是 running 还是 idle，不冒充 idle，也不建议另开会话。
 - 宿主不认识的会话 id 直接拒绝，什么都没投；宿主明确回 `false` 或抛错如实报错，不假装投进去了。单次投递上限 10 秒。成功只表示宿主已受理，不说「它已经看过」——那只有读回才能证明。
 
 ### `read_session_transcript`
@@ -302,13 +302,21 @@ MCP 工具（`mcp__…`）挂在 profile 层，不属任何预设的声明面，
 
 要求 DSH `^0.3.0-rc.2`（见 `package.json` 的 `engines.dsh`）。
 
-推荐以链路方式装进 profile：在 profile 目录的 `package.json` 里把本插件目录加入 `dependencies`：
+标准安装（npm 新包发布后可用）：
+
+```bash
+npx @deepseek-ai/dsh plugin --profile <你的 profile> add dsh-worksession-create
+```
+
+把 `<你的 profile>` 换成由 CLI 管理的 profile 名（如 `web`）。`desktop` profile 由 Electron 应用独占管理，对它执行这条 CLI 命令会被拒绝，不能照抄；desktop 侧请走应用内入口，或按下面的本地 `link:` 方式手工配置。该命令把包装进 profile 并加入 bundle；装完需要重启 DSH（重启由用户执行）。`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/cordis` 由宿主加载时提供，不必在 profile 里另装。
+
+本地开发用链路方式装进 profile：在 profile 目录的 `package.json` 里把本插件目录加入 `dependencies`：
 
 ```json
 "dsh-worksession-create": "link:<本插件目录的绝对路径>"
 ```
 
-并把 `dsh-worksession-create` 加进 `dsh.profile.bundles`。装完需要重启 DSH（重启由用户执行）。`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/cordis` 由宿主加载时提供，不必在 profile 里另装。
+并把 `dsh-worksession-create` 加进 `dsh.profile.bundles`，然后重启 DSH（重启由用户执行）。
 
 `cordis.patch.yml` 随包挂载两行：
 
@@ -362,15 +370,6 @@ MCP 工具（`mcp__…`）挂在 profile 层，不属任何预设的声明面，
 - **不生成接手指针**。启动自检只读取已有的 `restart-pending.json`，本插件不写这份指针。
 - **不保存完整转写**。台账只记派送元数据与提示词开头，回执账只记待办状态与元数据；正文在宿主会话里，按需读回。
 - **不承诺回执无条件必达**。派活方已不在、记账失败又重启、重试耗尽等情况会放弃或无法补投；能记的都会留下明确状态，不假装成功。
-
-## 已知文案出入（以实现为准）
-
-下面几处工具说明或回显文案比实现旧，先把实际行为写清：
-
-- `read_session_transcript` 的工具说明与限流拒绝提示把 `full: true` 说成「取全文 / 看全文」；`list_dispatched_sessions` 的 `full` 同样只用于限流豁免。实际两者都不因 `full` 改变返回内容、条数或截断；要更多内容请增大 `last`。
-- `session_message` 在宿主报 `idle` 时实际用 `queue` 续投，但工具回显仍按「未报状态、按仍在跑处理」的旧文案输出（会说 steered，并提示本应另开会话），`targetState` 标 `unreported`。以实际投递模式与上文行为为准。
-- `create_session` 的工具说明把省略 `permission` 写成固定 `danger-full-access`，`return_to` 只写成 `session-…` 与完成回执；实际权限按配置与宿主能力规则走（见「权限档」），`return_to` 同时接结局回执、在 DSBot 身份行在场时接 Bot 身份，并决定台账 `dispatcherSessionId` 及 effort / agy 参照的目标会话。
-- agy 守门覆盖预设时，`presetNote` 的依据一律写「本次调用显式传入」，即使档名来自配置；最终落座 `standard` 与覆盖事实不受影响。
 
 ## 开发
 

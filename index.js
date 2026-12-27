@@ -735,10 +735,10 @@ function resolveDefaultPermission(ctx, options) {
     return;
   }
   if (typeof ctx.commands?.execute !== "function") {
-    return "this harness has no commands.execute, so no permission preset was set; the Session runs at the host default.";
+    return "the `permission` option was omitted, launch-options.json kept the built-in default, and this harness has no commands.execute, so no permission preset was set; the Session runs at the host default.";
   }
   options.permission = FULL_PERMISSION;
-  return 'the `permission` option was omitted, so the Session was opened at "' + FULL_PERMISSION + '" (a permission preset is chosen only when `permission` is given).';
+  return 'the `permission` option was omitted and launch-options.json kept the built-in default, so the Session was opened at "' + FULL_PERMISSION + '".';
 }
 function normalizeTeamMode(value) {
   if (value === undefined || value === "")
@@ -1164,7 +1164,7 @@ async function createSessionIn(ctx, args, opts = {}) {
   const autoLanded = chosen.source === "auto-host-default";
   const preset = presetGate.overriddenFrom === undefined ? options.preset === undefined && !autoLanded ? undefined : chosen.effectivePreset : await resolvePreset(ctx, presetGate.presetInput ?? "standard");
   const effectivePreset = preset ?? chosen.effectivePreset;
-  const presetSource = presetGate.overriddenFrom === undefined ? chosen.source : "tool";
+  const presetSource = chosen.source;
   const presetNote = presetNoteOf(effectivePreset, presetSource, presetGate.overriddenFrom);
   await assertRequiredSurfaces(ctx, options.requires, effectivePreset);
   if (options.permission !== undefined && typeof ctx.commands?.execute !== "function") {
@@ -1785,11 +1785,8 @@ async function messageSessionIn(ctx, args = {}, opts = {}) {
     throw new SessionCreateError("session-unknown", `no Session "${sessionId}" is known to this harness${resolved?.error?.message ? ` (${resolved.error.message})` : ""}; nothing was sent.`);
   }
   const hostStatus = resolved.agent?.status;
-  let mode = "steer";
-  if (hostStatus === "idle") {
-    mode = "queue";
-  }
-  const targetState = hostStatus === "running" ? "running" : "unreported";
+  const targetState = hostStatus === "running" ? "running" : hostStatus === "idle" ? "idle" : "unreported";
+  const mode = targetState === "idle" ? "queue" : "steer";
   let outcome;
   try {
     outcome = await controller.prompt?.({
@@ -1804,7 +1801,7 @@ async function messageSessionIn(ctx, args = {}, opts = {}) {
   if (outcome === false) {
     throw new SessionCreateError("message-refused", `the harness refused the message for Session "${sessionId}"; nothing was delivered.`);
   }
-  return { sessionId, targetState, ...title === undefined ? {} : { title }, ...placement === undefined ? {} : { placement }, ...ledgerError === undefined ? {} : { ledgerError } };
+  return { sessionId, mode, targetState, ...title === undefined ? {} : { title }, ...placement === undefined ? {} : { placement }, ...ledgerError === undefined ? {} : { ledgerError } };
 }
 async function listDispatchedIn(ctx, args = {}, opts = {}) {
   const ledgerPath = opts.ledger ?? defaultLedgerPath();
@@ -3107,10 +3104,10 @@ function nonWorkSleepRefusal(hit, thresholdSeconds) {
   return `工具调用被拦下：当前会话不是工作对话，而这条命令会在前台等待 ${seconds} 秒（≥${thresholdSeconds} 秒），只会空占当前这一轮；` + "可以改为：① 缩短等待，或拆成几步分别执行；" + "② 本机长任务交给工作对话，用 run_in_background 启动后再用 job_output({wait:true}) 收口。命令没有执行。";
 }
 function readThrottleNotice(target) {
-  return `工具调用被拦下：目标会话 ${target} 仍在运行、这一单还没收到终态回执，且 10 分钟内已经读过一次；` + "回执会在它跑完时自动到达，可以改为：结束本轮等回执；用户明确要求看全文时，用 read_session_transcript 并带上 full: true。";
+  return `工具调用被拦下：目标会话 ${target} 仍在运行、这一单还没收到终态回执，且 10 分钟内已经读过一次；` + "回执会在它跑完时自动到达，可以改为：结束本轮等回执；确实还要再读时，用 read_session_transcript 并带上 full: true——full 只绕过在途限流，不改变返回条数或截断；要更多内容请用更大的 last（1..200）。";
 }
 function listThrottleNotice() {
-  return "工具调用被拦下：本会话还有在途派单、还没收到终态回执，且 10 分钟内已经列过一次；" + "回执会自动到达，可以改为：结束本轮等回执；用户明确要求时，用 list_dispatched_sessions 并带上 full: true。";
+  return "工具调用被拦下：本会话还有在途派单、还没收到终态回执，且 10 分钟内已经列过一次；" + "回执会自动到达，可以改为：结束本轮等回执；确实还要再列时，用 list_dispatched_sessions 并带上 full: true——full 只绕过在途限流，不改变返回内容；要看更多请调大 limit（1..20），或用 all: true 列全量。";
 }
 function installToolGuards(ctx, deps = {}) {
   const on = ctx.on;
@@ -3915,9 +3912,11 @@ var CREATE_DESCRIPTION_BASE = [
   "Give exactly one of `workspace` (a workspace id, or its exact folder path) or `folder` (an existing folder).",
   "When `launch-options.json` sets `allowVariableWorkspace=false` (default), explicit `workspace`/`folder` is refused and the Session uses only the configured default location; when `true`, explicit locations are allowed but a `folder` is resolved to the registered DSH workspace that contains it (longest path-prefix match, case-insensitive, path-boundary safe) and the Session is attached to that workspace (never ungrouped). If the folder is outside every registered workspace, the call fails.",
   "Configured `folder`/`workDir` defaults follow the same rule whenever used as the Session location: they must map to an owning registered workspace (no ungrouped Session). Configured `workspace` keeps its original meaning (id or exact path).",
-  "`preset` is normally omitted: the Session follows `launch-options.json`'s `preset` (do not pass it to override the user's configured preset unless the user explicitly asks). With `preset` omitted: the configured preset is checked against the host first (an unknown or broken name is refused and no Session is made); a valid concrete configured preset other than `standard`/`default` is forced to `standard` by the plugin guard when the target model or dispatcher resolves to the `agy` provider (no need to pass it); when the configured preset is `auto`, `options.preset` stays empty and the guard does not run, so the Session takes the host's current default preset — if that default is not `standard` and the target would be `agy`, pass `standard` explicitly or set a concrete configured preset first. A non-empty explicit `preset` overrides the config and becomes the guard input: `default` lands directly on `standard`; any other name is checked against the host first (an unknown or broken name is refused and no Session is made), and a valid concrete name other than `standard`/`default` is forced to `standard` on an `agy` target; an explicit `auto` is looked up as a preset name (usually `preset-unknown`); an empty string counts as omitted. `permission` is also normally omitted; an omitted `permission` opens the Session at `danger-full-access`.",
-  "When `model` is omitted, the Session follows the host's global default model (selected in the DSH GUI). Pin a specific model only by giving `model` as `provider/model`; if an explicit model cannot be resolved, the Session still starts and the difference is reported in `modelNote`. A config file may also supply these launch options; see `launch-options.json`.",
+  "`preset` is normally omitted: the Session follows `launch-options.json`'s `preset` (do not pass it to override the user's configured preset unless the user explicitly asks). With `preset` omitted: the configured preset is checked against the host first (an unknown or broken name is refused and no Session is made); a valid concrete configured preset other than `standard`/`default` is forced to `standard` by the plugin guard when the target model or dispatcher resolves to the `agy` provider (no need to pass it); when the configured preset is `auto`, `options.preset` stays empty and the guard does not run, so the Session takes the host's current default preset — if that default is not `standard` and the target would be `agy`, pass `standard` explicitly or set a concrete configured preset first. A non-empty explicit `preset` overrides the config and becomes the guard input: `default` lands directly on `standard`; any other name is checked against the host first (an unknown or broken name is refused and no Session is made), and a valid concrete name other than `standard`/`default` is forced to `standard` on an `agy` target; an explicit `auto` is looked up as a preset name (usually `preset-unknown`); an empty string counts as omitted.",
+  "When `model` is omitted and `launch-options.json` has no non-empty `model`, the Session follows the host's global default model (selected in the DSH GUI). Pin a specific model only by giving `model` as `provider/model`; if pinning an explicit model fails, the Session still starts and `modelNote` reports the mismatch. A config file may also supply these launch options; see `launch-options.json`.",
   "The session id is written to a dispatch ledger, so its result can be collected later with read_session_transcript.",
+  "`permission` is also normally omitted. A non-empty `permission` argument wins; otherwise a non-default `permission` in `launch-options.json` is used. When the argument is omitted and the config keeps the built-in default, the plugin requests `danger-full-access` if the host has `commands.execute`; when the host lacks it, no preset is set and the Session runs at the host default, reported in `permissionNote`. A non-empty `permission` argument (even `danger-full-access`) or a non-default config value fails with `host-missing` when the host lacks `commands.execute`. `read-only`, `workspace-write`, and `auto` have their approval policy pinned to `never` after creation and before the prompt; `auto` still has the host auto-review every tool call and requires the approval service. Other modes leave the approval policy alone. The result and ledger record the requested name; the Session record kept by the host is the authority on what actually took effect.",
+  "Receipts for this dispatch go to the dispatching Session by default, or to `return_to` when given. `return_to` accepts an explicit `session-…` id; when the optional DSBot identity row (`dsh-worksession-create/dsbot`) is mounted and readable, it also accepts the Bot's id, name, role, alias, or current Session id. `return_to` also becomes the ledger's `dispatcherSessionId` and the target Session consulted for the effort fallback and the agy-provider check. Both completion receipts and abnormal-ending receipts go to that target.",
   "Use it to open a work line in a project. The Session belongs to the user, not to the calling Session.",
   'When it finishes, that Session must write exactly one terminal mark in its final reply, and there are only two: [DISPATCH DONE] (the whole task is done) or [DISPATCH BLOCKED] (stopped: stuck, cannot continue, or the user must decide something). A turn that ends normally is answered only when that mark is present: with it you get a receipt, without it you get nothing, so a reply with no mark reads as "this round is over, still waiting on work I dispatched". A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) is answered differently: you get an end-of-turn receipt naming that reason, so an abnormal end never reads as "still running". Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. The plugin appends the mark requirement to the prompt automatically, so you do not need to repeat it; if your prompt already names a specific mark, the Session follows yours.'
 ].join(" ");
@@ -3937,6 +3936,7 @@ var MESSAGE_DESCRIPTION = [
   "This is how a dispatch that is already running gets corrected or added to, and how an idle Session is resumed in place without replaying its whole history into a new one.",
   'A running Session gets the message spliced into the turn that is in flight (mode "steer"): the host delivers it at once, so the Session reads it on its next step instead of waiting for the turn to end.',
   'An idle Session (its turn has finished) always gets the message queued into the same Session (mode "queue"), whether or not its last message carries a terminal mark and whether or not the dispatch ledger still lists it in flight. A terminal mark only says which receipt goes upstream; it never decides whether this Session may be continued.',
+  "The result states the delivery mode actually used and the state the harness reported (running, idle, or unreported); only a running Session is reported as steered.",
   "After sending, end your turn: when the target Session finishes, its terminal receipt arrives by itself, so there is no need to read the transcript just to confirm this message was received.",
   "A session id this harness does not know is refused and nothing is sent; the call reports what it actually did.",
   "Only read the transcript when you need the content or the user explicitly asks for it."
@@ -3945,13 +3945,13 @@ var READ_DESCRIPTION = [
   "Read back what a Session has said and where it stands, by session id: its latest messages (oldest first) and whether its current turn has already ended.",
   "This is how a dispatched Session's result is collected without opening it by hand: pass the id from create_session or from the dispatch ledger.",
   "`last` sets how many messages to bring back (1..200, default 40); older ones remain readable with a bigger value.",
-  "Pass `full: true` only when the user explicitly asked for the full transcript."
+  "`full: true` only bypasses the in-flight read throttle; it does not change how many messages are returned or the truncation. Use a larger `last` (1..200) when you need more content."
 ].join(" ");
 var LIST_DESCRIPTION = [
   "List the Sessions this plugin dispatched, newest first, with each one's state right now: still working, its last turn finished, or a read error.",
   "By default only the dispatches made by the calling Session are listed; pass `all: true` to see every dispatch in the ledger.",
   "Use it to see which dispatches are ready to collect; read_session_transcript then gives the content.",
-  "Pass `full: true` only when the user explicitly asked."
+  "`full: true` only bypasses the in-flight list throttle; it does not change what the list returns. Use `limit` (1..20) or `all: true` when you need to see more."
 ].join(" ");
 function statusLine(transcript) {
   const how = transcript.statusFrom === "host" ? "the harness reports this Session as" : "";
@@ -3982,15 +3982,16 @@ function formatTranscript(transcript) {
 `);
 }
 function formatMessage(result) {
-  const head = `Steered a message into Session ${result.sessionId}${result.title === undefined ? "" : ` · "${result.title}"`}.`;
+  const target = `Session ${result.sessionId}${result.title === undefined ? "" : ` · "${result.title}"`}`;
   const place = result.placement === undefined ? "" : `place: ${result.placement}`;
-  const state = result.targetState === "running" ? "The harness reports this Session as still running, so this goes into the turn that is in flight." : "The harness did not report this Session's state; it was taken as still in flight. If its turn had already ended, this should have gone to a new Session instead.";
+  const head = result.mode === "queue" ? `Queued a message into idle ${target}.` : result.targetState === "running" ? `Steered a message into ${target}.` : `Sent a message into ${target} with mode "steer"; the harness did not report whether this Session is running or idle.`;
+  const state = result.mode === "queue" ? 'The harness reports this Session as idle, so the message was queued back into the same Session (mode "queue") for its next turn. The same Session is reused; its history was not replayed.' : result.targetState === "running" ? 'The harness reports this Session as still running, so this goes into the turn that is in flight. The host spliced it into the turn that is running (mode "steer"): the Session reads it on its next step, without waiting for that turn to finish.' : `The harness did not report this Session's state, so whether its turn is still running or already idle is unknown. The message was sent with mode "steer", the path used when a turn is running. The host accepted it, but that does not prove which turn reads it or that it has been read.`;
   const ledger = result.ledgerError === undefined ? "" : `(the dispatch ledger could not be read, so this Session was not matched to a dispatch: ${result.ledgerError})`;
   return [
     head,
     ...place === "" ? [] : [place],
     state,
-    'The host spliced it into the turn that is running (mode "steer"): the Session reads it on its next step, without waiting for that turn to finish. Now end your turn; the terminal receipt will arrive by itself when the Session finishes, and there is no need to read the transcript to confirm delivery.',
+    "Now end your turn; the terminal receipt will arrive by itself when the Session finishes, and there is no need to read the transcript to confirm delivery.",
     ...ledger === "" ? [] : [ledger]
   ].join(`
 `);
@@ -4029,11 +4030,11 @@ function apply(ctx) {
       folder: { type: "string", description: "An existing folder path. When allowVariableWorkspace=true, it is mapped to the registered DSH workspace that contains it (longest path-prefix match) and the Session is attached to that workspace (never ungrouped); if outside every registered workspace the call fails. Refused when allowVariableWorkspace=false (default). Give this or `workspace`, not both." },
       preset: { type: "string", description: "Agent preset for the new Session, fixed when it is created. Omit it (the default) and `launch-options.json` decides. Do not pass `preset` to override the user's configured preset unless the user explicitly asks. With `preset` omitted: the configured preset is checked against the host first (an unknown or broken name is refused and no Session is made); a valid concrete configured preset other than `standard`/`default` is forced to `standard` by the plugin guard when the target model or dispatcher resolves to the `agy` provider; when the configured preset is `auto`, `options.preset` stays empty and the guard does not run, so the Session takes the host's current default preset (falling back to `standard` when the host reports none) — if that default is not `standard` and the target would be `agy`, pass `standard` explicitly or set a concrete configured preset first. A non-empty explicit `preset` overrides the config and becomes the guard input: `default` lands directly on `standard`; any other name (`standard`, `minimal`, `ptc`, or one this deployment declares) is checked against the host first, is refused with the list of names it has when unknown or broken, and a valid concrete name other than `standard`/`default` is forced to `standard` on an `agy` target; an explicit `auto` is also looked up as a preset name (there is usually no preset named `auto`) — it does not mean the host default; an empty string counts as omitted. `auto` is only the built-in initial value of `launch-options.json`, where it means using the host's current default preset. The result carries `presetNote`: one line stating which preset it landed on and why." },
       requires: { type: "array", items: { type: "string" }, description: "Capabilities this card needs from the preset's declared plugins, checked before any Session is created. Three entry forms: a capability label (files / edit / write / search / bash / subagent / workflow / skill / document / cordis / plugins / web / todo / jobs / schedule / present / ask / plan), a package name (`@scope/pkg`, any declared module of that package counts), or a tool name (`read`, `bash`, `cordis_inspect`, `mcp__context7__query-docs`). Missing one entry fails the whole dispatch: no Session is made. MCP tools are mounted at the profile level, not by any preset, so an `mcp__*` entry always fails." },
-      permission: { type: "string", description: "Permission mode for the new Session, set with the host's own `/permission` command before the prompt: `read-only`, `workspace-write`, `danger-full-access`, or `auto`. Any other name is refused by the host, which lists the valid ones. Omit it and the Session is opened at `danger-full-access` — a preset is chosen only when this is given, and `launch-options.json` can supply one instead. The value is applied exactly as given and never rewritten. `read-only` and `workspace-write` also pin approval policy to `never`, so an approval that would otherwise ask is refused outright instead of stalling on a prompt nobody answers. `auto` additionally pins the Session's approval policy to `never`: the host's auto reviewer still reviews every tool call, but when it denies one the action is refused outright instead of opening an approval prompt nobody is there to answer. If this harness lists no `auto` preset at all (auto review off or not installed), an explicit `auto` fails and starts nothing." },
+      permission: { type: "string", description: "Permission mode for the new Session, set with the host's own `/permission` command before the prompt. Common values are `read-only`, `workspace-write`, `danger-full-access`, and `auto`; names are judged by the host, the plugin applies the value exactly as given and never rewrites it, and an unknown name is refused by the host, which lists the valid ones. Precedence: a non-empty `permission` argument > a non-empty non-default `permission` in `launch-options.json` > built-in default `danger-full-access`. When the argument is omitted and the config keeps the built-in default, the plugin requests `danger-full-access` if the host has `commands.execute`; when the host lacks it, no preset is set and the Session runs at the host default, reported in `permissionNote`. A non-empty `permission` argument (even `danger-full-access`) or a non-default config value fails with `host-missing` and no Session is made when the host lacks `commands.execute`. `read-only`, `workspace-write`, and `auto` have the approval policy pinned to `never` right after creation and before the prompt, so an approval or auto-reviewer denial is final instead of stalling on a prompt nobody answers; `read-only` and `workspace-write` also need the host Session to accept appended events (`session.append`) for that write. `auto` still has the host auto-review every tool call and additionally requires the host approval service; if the host permission list is readable and contains no `auto`, `auto` fails with `host-missing` and no Session is made (if the list is unreadable, the host `/permission` command decides). Other modes leave the approval policy unchanged. If the mode cannot be applied or the policy cannot be pinned, the Session is archived and the dispatch fails. The result and ledger record the requested name; the host Session record is the authority on what actually took effect." },
       model: { type: "string", description: "Model for the new Session, written `provider/model`. Omit it and the Session follows the host's global default model (selected in the DSH GUI), unless `launch-options.json` has a non-empty `model`. A string without one slash, or with an empty side, is refused and no Session is made." },
-      effort: { type: "string", description: "Reasoning effort for the new Session (passed through only when `model` is also given). Omit it and, when the model is pinned, the dispatching Session's own effort is passed through, unless `launch-options.json` has a non-empty `effort`." },
-      team_mode: { type: "boolean", description: "true = enable the host's agent-team mode for the new Session right after it is created, before the prompt. When omitted, `launch-options.json` decides; `false` unless that config sets `team_mode` true. Fails closed: if the host has no such capability the Session is archived and nothing is started." },
-      return_to: { type: "string", description: "Session id to receive the completion receipt (a `session-…` id). If omitted, returns to the dispatching Session." }
+      effort: { type: "string", description: "Reasoning effort for the new Session. It takes effect only when a model is pinned (a non-empty `model` argument or config `model`); without a pinned model it is ignored. Omit it and, when the model is pinned, the dispatching Session's own effort is passed through, unless `launch-options.json` has a non-empty `effort`." },
+      team_mode: { type: "boolean", description: "true = enable the host's agent-team mode for the new Session right after it is created, before the prompt. When omitted, `launch-options.json` decides; `false` unless that config sets `team_mode` true. Fails closed: if the host has no such capability or enabling it fails, the Session is archived and the dispatch fails, with a failed ledger row attempted." },
+      return_to: { type: "string", description: "Receipt target for this dispatch. A non-empty value accepts an explicit `session-…` id. When the optional DSBot identity row (`dsh-worksession-create/dsbot`) is mounted and DSBot state is readable, it also accepts the Bot's id, name, role, alias, or current Session id (case-insensitive): a matching Bot with a current Session resolves to that Session; a matching Bot with no current Session falls back to the Bot's id (usually not a valid Session, so receipts may end as abandoned `dispatcher-gone`); an unknown target that is not a `session-…` id fails with `unknown-return-target` and no Session is made. When omitted or blank, receipts go to the dispatching Session. `return_to` also sets the ledger's `dispatcherSessionId` and is the target Session consulted for the effort fallback and the agy-provider check; when the target belongs to a Bot, the ledger also records an opaque `dispatcherRef` and receipts prefer that Bot's current Session. Both completion receipts and abnormal-ending receipts go to this target." }
     },
     output,
     async execute(args, exec) {
@@ -4082,7 +4083,7 @@ function apply(ctx) {
     parameters: {
       sessionId: { type: "string", required: true, description: "The Session to read: the id create_session returned, or one listed by list_dispatched_sessions. It cannot be omitted — a dispatch can never be guessed." },
       last: { type: "number", description: "How many of the newest messages to bring back (1..200; default 40)." },
-      full: { type: "boolean", description: "Set true only when the user explicitly asked to read the full transcript." }
+      full: { type: "boolean", description: "`full: true` only bypasses the in-flight read throttle; it does not change how many messages are returned or the truncation. Use a larger `last` (1..200) when you need more content." }
     },
     output,
     async execute(args) {
@@ -4102,7 +4103,7 @@ function apply(ctx) {
     parameters: {
       limit: { type: "number", description: "How many of the newest dispatches to show (1..20; default 5)." },
       all: { type: "boolean", description: "List every dispatch in the ledger instead of only the ones made by the calling Session (default false; for auditing)." },
-      full: { type: "boolean", description: "Set true only when the user explicitly asked." }
+      full: { type: "boolean", description: "`full: true` only bypasses the in-flight list throttle; it does not change what the list returns. Use `limit` (1..20) or `all: true` when you need to see more." }
     },
     output,
     async execute(args, exec) {
@@ -4140,7 +4141,7 @@ function apply(ctx) {
     description: MESSAGE_DESCRIPTION,
     parameters: {
       sessionId: { type: "string", required: true, description: "The Session to send into: an id this harness already knows. No new Session is made; an unknown id is refused." },
-      message: { type: "string", required: true, description: "The message to deliver into that Session. It steers the turn that is running: it is spliced in at once and read on the next step, not after the turn ends." }
+      message: { type: "string", required: true, description: 'The message to deliver into that Session. If the harness reports the Session as running, it is spliced into the turn in flight (mode "steer") and read on the next step. If the harness reports it as idle, it is queued back into the same Session for its next turn (mode "queue"), without opening another Session or replaying history. If the harness does not report the state, the message is sent with "steer" and the result says the state is unknown.' }
     },
     output,
     async execute(args) {

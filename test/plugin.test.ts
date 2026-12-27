@@ -152,6 +152,83 @@ describe('插件清单', () => {
   })
 })
 
+describe('工具文案与实现对齐（构建产物）', () => {
+  test('read_session_transcript：full 只绕过在途限流，不改变返回条数或截断，要更多内容用更大的 last（1..200）', () => {
+    const { tools } = load()
+    const spec = tools.get('read_session_transcript') as Spec
+    const fullDesc = spec.parameters.full.description ?? ''
+    expect(spec.description).toContain('`full: true` only bypasses the in-flight read throttle')
+    expect(spec.description).toContain('it does not change how many messages are returned or the truncation')
+    expect(spec.description).toContain('larger `last` (1..200)')
+    expect(fullDesc).toMatch(/only bypasses the in-flight read throttle/i)
+    expect(fullDesc).toContain('does not change how many messages are returned or the truncation')
+    expect(fullDesc).toContain('larger `last` (1..200)')
+    for (const text of [spec.description, fullDesc]) {
+      expect(text).not.toMatch(/full transcript|full text|取全文|看全文|explicitly asked/i)
+    }
+  })
+
+  test('list_dispatched_sessions：full 只绕过在途限流，不改变返回内容，要看更多用 limit/all', () => {
+    const { tools } = load()
+    const spec = tools.get('list_dispatched_sessions') as Spec
+    const fullDesc = spec.parameters.full.description ?? ''
+    expect(spec.description).toContain('`full: true` only bypasses the in-flight list throttle')
+    expect(spec.description).toContain('it does not change what the list returns')
+    expect(spec.description).toContain('`limit` (1..20)')
+    expect(spec.description).toContain('`all: true`')
+    expect(fullDesc).toMatch(/only bypasses the in-flight list throttle/i)
+    expect(fullDesc).toContain('does not change what the list returns')
+    expect(fullDesc).toContain('`limit` (1..20)')
+    expect(fullDesc).toContain('`all: true`')
+    for (const text of [spec.description, fullDesc]) {
+      expect(text).not.toMatch(/full transcript|full text|取全文|看全文|explicitly asked/i)
+    }
+  })
+
+  test('create_session 的 permission 说明：省略不再写成固定 danger-full-access，而是按参数/配置/宿主能力规则', () => {
+    const { spec } = load()
+    const base = spec.description
+    const permDesc = spec.parameters.permission.description ?? ''
+    expect(base).toContain('A non-empty `permission` argument wins; otherwise a non-default `permission` in `launch-options.json` is used')
+    expect(base).toContain('When the argument is omitted and the config keeps the built-in default, the plugin requests `danger-full-access` if the host has `commands.execute`')
+    expect(base).toContain('the Session runs at the host default, reported in `permissionNote`')
+    expect(base).toContain('A non-empty `permission` argument (even `danger-full-access`) or a non-default config value fails with `host-missing` when the host lacks `commands.execute`')
+    expect(base).not.toContain('an omitted `permission` opens the Session at `danger-full-access`')
+    expect(permDesc).toContain('Precedence: a non-empty `permission` argument > a non-empty non-default `permission` in `launch-options.json` > built-in default `danger-full-access`')
+    expect(permDesc).toContain('no preset is set and the Session runs at the host default, reported in `permissionNote`')
+    expect(permDesc).toContain('fails with `host-missing` and no Session is made when the host lacks `commands.execute`')
+    expect(permDesc).toContain('pinned to `never`')
+    expect(permDesc).toContain('host Session record is the authority on what actually took effect')
+    expect(permDesc).not.toMatch(/Omit it and the Session is opened at `danger-full-access`|a preset is chosen only when this is given/i)
+  })
+
+  test('create_session 的 return_to 说明：完成与结局回执、可选 Bot 身份、台账 dispatcherSessionId、effort/agy 参照目标', () => {
+    const { spec } = load()
+    const base = spec.description
+    const ret = spec.parameters.return_to.description ?? ''
+    expect(base).toContain('Both completion receipts and abnormal-ending receipts go to that target')
+    expect(base).toContain('optional DSBot identity row (`dsh-worksession-create/dsbot`)')
+    expect(base).toContain('ledger\'s `dispatcherSessionId`')
+    expect(base).toContain('effort fallback and the agy-provider check')
+    expect(ret).toContain('Both completion receipts and abnormal-ending receipts go to this target')
+    expect(ret).toContain('Bot\'s id, name, role, alias, or current Session id')
+    expect(ret).toContain('`dsh-worksession-create/dsbot`')
+    expect(ret).toContain('ledger\'s `dispatcherSessionId`')
+    expect(ret).toContain('effort fallback and the agy-provider check')
+    expect(ret).toContain('opaque `dispatcherRef`')
+    expect(ret).toContain('abandoned `dispatcher-gone`')
+    expect(ret).not.toContain('Session id to receive the completion receipt (a `session-…` id)')
+  })
+
+  test('session_message 说明按 running/idle/unreported 如实分流', () => {
+    const { tools } = load()
+    const spec = tools.get('session_message') as Spec
+    expect(spec.description).toContain('The result states the delivery mode actually used and the state the harness reported (running, idle, or unreported); only a running Session is reported as steered.')
+    expect(spec.parameters.message.description).toContain('queued back into the same Session for its next turn (mode "queue")')
+    expect(spec.parameters.message.description).toContain('If the harness does not report the state, the message is sent with "steer" and the result says the state is unknown.')
+  })
+})
+
 describe('端到端（构建产物）', () => {
   test('folder 落位：建会话 → 改名 → 投递，返回带 session id 的说明（映射到所属工作区）', async () => {
     const dir = await mkdtemp(join(TMP_ROOT, 'dsc-'))
@@ -282,16 +359,52 @@ describe('端到端（构建产物）', () => {
 })
 
 describe('给已存在的会话补一条消息（构建产物）', () => {
-  test('正常投递：只投一条 prompt（steer 插队，不排队），不建会话，回执只说「已插进那一轮」不说「它看过」', async () => {
-    const { tools, calls } = load()
+  test('宿主报 running：只投一条 steer prompt，不建会话；回执才说 Steered，并说已插进正在跑的那一轮', async () => {
+    const { tools, calls } = load({ agentStatus: 'running' })
     const text = await (tools.get('session_message') as Spec).execute({ sessionId: 'sess-live', message: '别把契约文件漏掉' })
     expect(calls.create).toHaveLength(0)
     expect(calls.prompt).toHaveLength(1)
     expect(calls.prompt[0]).toMatchObject({ sessionId: 'sess-live', mode: 'steer', content: [{ type: 'text', text: '别把契约文件漏掉' }] })
     expect(text).toContain('Steered a message into Session sess-live')
+    expect(text).toContain('The harness reports this Session as still running')
     expect(text).toContain('The host spliced it into the turn that is running (mode "steer")')
     expect(text).toContain('the terminal receipt will arrive by itself when the Session finishes')
     expect(text).not.toContain('Nothing yet proves')
+    expect(text).not.toContain('Queued a message')
+  })
+
+  test('宿主报 idle：用 queue 排回同一条 idle 会话，回执说 Queued / idle，不说 Steered，不建议另开会话', async () => {
+    const { tools, calls } = load({ agentStatus: 'idle' })
+    const text = await (tools.get('session_message') as Spec).execute({ sessionId: 'sess-live', message: '把上一轮没做完的接着做完' })
+    expect(calls.create).toHaveLength(0)
+    expect(calls.prompt).toHaveLength(1)
+    expect(calls.prompt[0]).toMatchObject({ sessionId: 'sess-live', mode: 'queue', content: [{ type: 'text', text: '把上一轮没做完的接着做完' }] })
+    expect(text).toContain('Queued a message into idle Session sess-live')
+    expect(text).toContain('reports this Session as idle')
+    expect(text).toContain('queued back into the same Session (mode "queue") for its next turn')
+    expect(text).toContain('The same Session is reused; its history was not replayed')
+    expect(text).not.toContain('Steered')
+    expect(text).not.toContain('mode "steer"')
+    expect(text).not.toContain('new Session')
+    expect(text).not.toContain('instead')
+  })
+
+  test('宿主没报状态：用 steer 照投，回执只说状态未知、不冒充 running/idle，不建议另开会话', async () => {
+    const { tools, calls } = load()
+    const text = await (tools.get('session_message') as Spec).execute({ sessionId: 'sess-live', message: '别把契约文件漏掉' })
+    expect(calls.create).toHaveLength(0)
+    expect(calls.prompt).toHaveLength(1)
+    expect(calls.prompt[0]).toMatchObject({ sessionId: 'sess-live', mode: 'steer', content: [{ type: 'text', text: '别把契约文件漏掉' }] })
+    expect(text).toContain('Sent a message into Session sess-live with mode "steer"; the harness did not report whether this Session is running or idle.')
+    expect(text).toContain('whether its turn is still running or already idle is unknown')
+    expect(text).toContain('The message was sent with mode "steer", the path used when a turn is running.')
+    expect(text).toContain('The host accepted it, but that does not prove which turn reads it or that it has been read.')
+    expect(text).not.toContain('Steered')
+    expect(text).not.toContain('Queued a message')
+    expect(text).not.toContain('reports this Session as')
+    expect(text).not.toContain('still in flight')
+    expect(text).not.toContain('new Session')
+    expect(text).not.toContain('instead')
   })
 
   test('参数齐全且必填项正确', () => {
