@@ -339,7 +339,7 @@ MCP 工具（`mcp__…`）挂在 profile 层，不属任何预设的声明面，
 
 ## 安装与设置
 
-要求 DSH `^0.3.0-rc.2`（见 `package.json` 的 `engines.dsh`）。
+要求 DSH `^0.3.0-rc.5`（见 `package.json` 的 `engines.dsh`）：≥0.3.0-rc.5 且 <0.4.0-0，不覆盖 0.4.0-rc.1。
 
 标准安装（npm 新包发布后可用）：
 

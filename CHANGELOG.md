@@ -2,6 +2,12 @@
 
 按已过独立只读审查 r2【通过】的方案正本（`D:\DSBOT\docs\20261228-work-session-return-protocol-plan.md` §二、§二.1–§二.2、§五.1）落地「工作会话零标记、正常收尾自动回交」。本版只改本仓代码、测试、文档与构建产物；未动规则层、配套技能引用、能力库 state.json，未重启宿主，未 push/publish。
 
+## 宿主兼容基线
+
+- `engines.dsh` 由 `^0.3.0-rc.2` 改为 `^0.3.0-rc.5`，即要求 DSH ≥0.3.0-rc.5 且 <0.4.0-0；仍 <0.4.0-0，不覆盖 0.4.0-rc.1。
+- `package.json` 只动 `engines.dsh`，版本保持 0.20.0，本次对齐随 0.20.0 一并发布。`README.md` 现行兼容要求同步改为 `^0.3.0-rc.5` 并写明上述范围。
+- 不改运行时逻辑：`src/`、`index.js`、`dist/` 运行时产物无改动（最终树重建逐字节一致、`git diff --name-only` 无运行时产物变化，读数见下）；本次只改 `package.json` 的 `engines.dsh` 与文档。
+
 ## 回执：取消正常收尾的终态标记门
 
 - **派送不再追加任何要求段。** `create_session` 的 `prompt` 逐字原样投出；删除 `TERMINAL_MARK_INSTRUCTION`、`withTerminalMarkInstruction`、`TERMINAL_MARKS`、`terminalMarkOf`。工具描述与帮助不再要求任何终态标记，README/PRODUCT/package.json description/ABOUT.txt 同批改为无标记自动回交口径。
@@ -25,9 +31,11 @@
 
 ## 测试与实测读数
 
-- `bun test`：**492 pass / 0 fail / 2360 expect() calls / 21 files**（bun 1.3.13），`.tmp` 零残留。相对 0.19.0 的 502 例：删去只测旧标记门的用例，改写并新增 §5.1 必测（无标记普通正文原样回交、旧标记原文送达不作依据、读不到/为空落 pending 仅说明回执并可重试结清、运行中无 turn/end 不投、静默期内开新一轮旧账 superseded+清定时器、开新一轮后立即重启 reconcile 不补发旧轮、deliver/reconcile 事件页核对关闭旧账、异常各 reason 不等静默不等标记、已读免推/派单方消失/子会话忙/重启恢复/同一轮不重投等既有覆盖保留）；`turnTimeoutMinutes`、防呆、四工具参数与 UI 配置快照测试全部保持通过。
+- `bun test`（最终树复跑）：退出码 0，**492 pass / 0 fail / 2360 expect() calls / 21 files**（bun 1.3.13），`.tmp` 零残留。相对 0.19.0 的 502 例：删去只测旧标记门的用例，改写并新增 §5.1 必测（无标记普通正文原样回交、旧标记原文送达不作依据、读不到/为空落 pending 仅说明回执并可重试结清、运行中无 turn/end 不投、静默期内开新一轮旧账 superseded+清定时器、开新一轮后立即重启 reconcile 不补发旧轮、deliver/reconcile 事件页核对关闭旧账、异常各 reason 不等静默不等标记、已读免推/派单方消失/子会话忙/重启恢复/同一轮不重投等既有覆盖保留）；`turnTimeoutMinutes`、防呆、四工具参数与 UI 配置快照测试全部保持通过。
 - `bun run build`（bun 1.3.13）：重建 `index.js` **206,602 字节**（sha256 `2609f8b56f7f2dbf4f733361dddf72da36f088ca27ab5ace6b63cb93988b2b09`）、`dist/dsbot.js` **7,196 字节**（sha256 `4303618a5ab933093d1f948a062f881135b7ddbe511b878aebf3302e6fa3bd94`，入口未变故哈希同 0.19.0）。
 - `bun run build:client`：重建 `dist/client.js` **14,681 字节**（sha256 `31e706d19b4a3e97d1e9434d08b7018bf1f946df58ab97f529d9617629ac65e8`，客户端未改故与 0.19.0 相同）。
+- `npm pack --dry-run --json`：退出码 0，未生成 `.tgz`。`filename` `dsh-worksession-create-0.20.0.tgz`，`entryCount` 11，打包大小 **104,366 字节**，解包后 **350,907 字节**；随包 11 个文件：`package.json`、`README.md`、`CHANGELOG.md`、`index.js`、`dist/dsbot.js`、`dist/client.js`、`cordis.patch.yml`、`locale/{zh,en}.json`、`locale/dsbot/{zh,en}.json`，无本机绝对路径、无 `.tmp`、测试或多余文件。`CHANGELOG.md` 自身随包，写入本行会改变打包结果：打包大小已迭代到与本行数字一致；`shasum`／`integrity` 对含本文件的整个 tarball 计算、无法自指写回，记录在 DSBOT 发布说明中。
+- **最终树兼容基线核对。** `bun run build`（bun 1.3.13）退出码 0：重建 `index.js`、`dist/dsbot.js` 与上方读数逐字节一致（206,602 字节 / sha256 `2609f8b56f7f2dbf4f733361dddf72da36f088ca27ab5ace6b63cb93988b2b09`；7,196 字节 / sha256 `4303618a5ab933093d1f948a062f881135b7ddbe511b878aebf3302e6fa3bd94`）；`bun run build:client` 退出码 0：`dist/client.js` 仍为 14,681 字节 / sha256 `31e706d19b4a3e97d1e9434d08b7018bf1f946df58ab97f529d9617629ac65e8`；`git diff --name-only` 无运行时产物变化。三份产物均不含 `engines`、`rc.2`、`rc.5` 字面量，本次只动 `package.json` 的 `engines.dsh` 与文档，`src/`、测试与运行时行为不变。
 - 未验证项：未在真实宿主里重启/热重载或做端到端真实会话触发（本轮禁止重启宿主；当前宿主仍运行 0.19.0 旧插件）。证据为假宿主/构建产物自动化测试与源码、构建哈希核对；生效需用户按既定链路重载插件或重启宿主后观察。
 
 # 0.19.0 — 2026-12-27
