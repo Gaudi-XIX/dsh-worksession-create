@@ -1,7 +1,7 @@
 {
   "name": "dsh-worksession-create",
   "version": "0.18.0",
-  "description": "DSH 里的极简个人 Agent 种子：给已经会对话的 AI 四个最原始的动作——派发工作会话、续投、读回与看台账，路由、分工与工作习惯由它在真实使用里自己长出来；不预装组织、人格、记忆、日程或工作流，不是完整 Super-agent 的实现。不绑定 DSBot，DSBot 身份解析只是同包可选行。派发与回执直接调用宿主会话控制器；启动参数以 launch-options.json 为准（首次生成取宿主当时默认）；回执先落盘再投递、重启后补投；终态标记只管回执，不拦续投；后台任务只给工作会话。",
+  "description": "DSH 里的极简个人 Agent 种子：给已经会对话的 AI 四个会话工具——create_session 派发、session_message 续投、read_session_transcript 读回、list_dispatched_sessions 看台账；工作收尾时由回执机制自动送回结局。路由、分工与工作习惯由它在真实使用里自己长出来；不预装组织、人格、记忆、日程或工作流，不是完整 Super-agent 的实现。不绑定 DSBot，DSBot 身份解析只是同包可选行。派发与回执直接调用宿主会话控制器；启动参数以 launch-options.json 为准（首次生成取宿主当时默认）；回执先落盘再投递、重启后补投；终态标记只管回执，不拦续投；后台任务只给工作会话。",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
