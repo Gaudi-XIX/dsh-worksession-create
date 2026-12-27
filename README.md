@@ -2,7 +2,7 @@
 
 DSH 里的极简个人 Agent 种子。
 
-装上它，和你对话的那个普通 DSH 会话就是顶层：它用同一把工具把上下文隔离的活交给工作会话，自己决定什么时候自己答、什么时候派出去、怎么拆、要不要追问、怎么验收、最后怎么回你。插件给四个会话工具——`create_session` 派发、`session_message` 续投、`read_session_transcript` 读回、`list_dispatched_sessions` 看台账；工作收尾时由回执机制送回结局：异常收尾立即发结局回执，正常收尾须带终态标记并通过静默、`idle`、子派单检查，已读免推；回执尽力送达，可能因放弃原因无法补投。插件不预装组织、角色、人格、记忆、日程、规划或工作流；路由、分工与工作习惯由 AI 在真实使用里自己长出来。
+装上它，和你对话的那个普通 DSH 会话就是顶层：它用这组工具把上下文隔离的活交给工作会话，自己决定什么时候自己答、什么时候派出去、怎么拆、要不要追问、怎么验收、最后怎么回你。插件给四个会话工具——`create_session` 派发、`session_message` 续投、`read_session_transcript` 读回、`list_dispatched_sessions` 看台账；工作收尾时由回执机制送回结局：异常收尾立即发结局回执，正常收尾须带终态标记并通过静默、`idle`、子派单检查，已读免推；回执尽力送达，可能因放弃原因无法补投。插件不预装组织、角色、人格、记忆、日程、规划或工作流；路由、分工与工作习惯由 AI 在真实使用里自己长出来。
 
 它不是多 Agent 工厂、角色框架或工作流模板，也不要求 DSBot。产品原则见同目录 [PRODUCT.md](PRODUCT.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -402,7 +402,7 @@ npx @deepseek-ai/dsh plugin --profile <你的 profile> add dsh-worksession-creat
 ```bash
 bun run build         # src/index.ts → index.js，并重建 dist/dsbot.js；宿主包保持 external
 bun run build:client  # 重建 dist/client.js（改了 client/ 或构建脚本后要跑）
-bun test              # 单元测试 + 构建产物冒烟；改了 src 先 build 再跑
+bun test              # 跑全套测试；改了 src 先 build 再跑
 ```
 
 ## 许可
