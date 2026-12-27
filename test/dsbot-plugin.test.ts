@@ -56,7 +56,7 @@ describe('DSBot 身份子模块可选挂载', () => {
     }
   })
 
-  test('状态文件存在 → provide worksession-identity，三方法可用', () => {
+  test('状态文件存在 → provide worksession-identity，四方法可用（含当前 Bot 会话判定）', () => {
     expect(dsbotIdentityAvailable({ DSH_BOT_STATE_PATH: STATE })).toBe(true)
     const prev = process.env.DSH_BOT_STATE_PATH
     process.env.DSH_BOT_STATE_PATH = STATE
@@ -67,11 +67,14 @@ describe('DSBot 身份子模块可选挂载', () => {
         resolveReturnTarget: (ref: string) => unknown
         resolveDispatchingBot: (sid: string) => unknown
         resolveReceiptTarget: (record: unknown) => { sessionId: string; authoritative: boolean }
+        isCurrentBotSession: (sid: string) => boolean
       }
       expect(svc.resolveReturnTarget('开发')).toEqual({ sessionId: BOT_SESSION, botId: 'bot-dev', botName: '开发' })
       expect(svc.resolveDispatchingBot(BOT_SESSION)).toEqual({ botId: 'bot-dev', botName: '开发' })
       expect(svc.resolveReceiptTarget({ dispatcherRef: 'bot-dev' }).sessionId).toBe(BOT_SESSION)
       expect(svc.resolveReceiptTarget({ dispatcherSessionId: CALLER }).sessionId).toBe(CALLER)
+      expect(svc.isCurrentBotSession(BOT_SESSION)).toBe(true)
+      expect(svc.isCurrentBotSession(CALLER)).toBe(false)
     } finally {
       if (prev === undefined) delete process.env.DSH_BOT_STATE_PATH
       else process.env.DSH_BOT_STATE_PATH = prev

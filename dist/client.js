@@ -60,6 +60,7 @@ var LABELS = {
   workspace: "工作区",
   folder: "文件夹",
   workDir: "工作会话落点目录",
+  turnTimeoutMinutes: "单轮超时提醒（分钟）",
   title: "标题"
 };
 var FALLBACK_NOTE = "宿主注册表读不到，用内置值兜底";
@@ -195,6 +196,7 @@ function renderLaunchTree(deps, snapshot, draft, ui) {
       control = h(Input, {
         id,
         type: field.kind === "number" ? "number" : "text",
+        ...field.kind === "number" ? { min: 0, step: "any" } : {},
         value: typeof value === "number" ? String(value) : typeof value === "string" ? value : "",
         disabled,
         spellCheck: false,

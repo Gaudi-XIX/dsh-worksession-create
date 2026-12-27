@@ -33,6 +33,11 @@ export class WorksessionIdentityService extends Service implements WorksessionId
   resolveReceiptTarget(record: DispatchRecord): ReceiptTarget {
     return this.impl.resolveReceiptTarget(record)
   }
+
+  /** 单轮超时提醒守门：只认 Bot 此刻的主会话（bots[*].sessionId），不认旧 segments。 */
+  isCurrentBotSession(sessionId: string): boolean {
+    return this.impl.isCurrentBotSession(sessionId)
+  }
 }
 
 /** DSBot 是否在场：只看 Bot 状态文件能否读出 bots 表。纯读、不抛。 */

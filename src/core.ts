@@ -49,12 +49,17 @@ export type ReceiptTarget = {
 
 /**
  * 身份服务接口：由适配层实现，核心惰性取用（`ctx.get('worksession-identity')`）。
- * 三个方法都永不抛；解析不出返回 undefined。核心不 import 适配层，只依赖这个形状。
+ * 方法都永不抛；解析不出返回 undefined / false。核心不 import 适配层，只依赖这个形状。
  */
 export type WorksessionIdentity = {
   resolveReturnTarget(ref: string): { sessionId: string; botId?: string; botName?: string } | undefined
   resolveDispatchingBot(sessionId: string): { botId: string; botName: string } | undefined
   resolveReceiptTarget(record: DispatchRecord): ReceiptTarget
+  /**
+   * 可选能力（0.19.0 起由随包 DSBot 身份行提供）：这个会话 id 是不是某个 Bot **此刻**的主会话
+   * （`bots[*].sessionId`，不含旧 segments）。派单对话单轮超时提醒只认它；旧适配器没有这个方法时按 false 处理。
+   */
+  isCurrentBotSession?(sessionId: string): boolean
 }
 
 export const PROMPT_TIMEOUT_MS = 30_000

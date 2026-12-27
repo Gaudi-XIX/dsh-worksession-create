@@ -33,7 +33,7 @@ export function defaultBotStatePath(
   return join(root, 'bot', 'state.json')
 }
 
-/** 同步读：身份服务三方法是同步契约，核心在建单/回执路径里直接取用。读不出返回 undefined。 */
+/** 同步读：身份服务四方法是同步契约，核心在建单/回执路径里直接取用。读不出返回 undefined。 */
 export function readBotState(path: string): BotState | undefined {
   try {
     const raw = readFileSync(path, 'utf8')

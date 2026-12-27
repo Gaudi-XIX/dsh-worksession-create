@@ -1,8 +1,8 @@
 // 设置面板（宿主半边）：把「新会话的默认启动参数」做成一张能整份改的表单。
 //
 // 表单本体在客户端半边（client/，挂在插件详情页的两个 slots 上），本文件只提供两条端点：
-//   GET  /worksession-create/launch-options  → PanelSnapshot（当前值 + 模板初值 + 9 行字段视图 + 候选 + sources）
-//   POST /worksession-create/launch-options  → 收 8 个可改字段的可选子集，写盘后回读校验，回同一份快照
+//   GET  /worksession-create/launch-options  → PanelSnapshot（当前值 + 模板初值 + 11 行字段视图 + 候选 + sources）
+//   POST /worksession-create/launch-options  → 收 10 个可改字段的可选子集，写盘后回读校验，回同一份快照
 // 同级路径上的旧 HTML 页面已移除（design D-5）：配置入口只有插件详情页一处。
 //
 // 为什么 GET 与 POST 是**一条** register 而不是两条：宿主 WebServer 的「重复 (kind, path)
@@ -16,6 +16,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
+  DEFAULT_TURN_TIMEOUT_MINUTES,
   LAUNCH_OPTIONS_ENV,
   LAUNCH_OPTIONS_FILE,
   PRESET_DEFAULT_MARK,
@@ -40,7 +41,7 @@ export const FALLBACK_PERMISSION = 'danger-full-access'
 // 「未分组」不是魔法值：workspace 写空串，位置取 folder 那一列（design C-2）。
 export const UNGROUPED_LABEL = '未分组'
 
-// 表单能改的 9 个字段，顺序即快照里 fields 的顺序（第 10 行 title 只读，由 buildFields 追加）。
+// 表单能改的 10 个字段，顺序即快照里 fields 的顺序（第 11 行 title 只读，由 buildFields 追加）。
 export const EDITABLE_FIELDS = [
   'model',
   'effort',
@@ -51,6 +52,7 @@ export const EDITABLE_FIELDS = [
   'workspace',
   'folder',
   'workDir',
+  'turnTimeoutMinutes',
 ] as const
 
 export type EditableField = (typeof EDITABLE_FIELDS)[number]
@@ -90,7 +92,7 @@ export type PanelSnapshot = {
   current: LaunchConfig
   /** 首次生成模板时各字段会写什么（宿主「新建会话」的当前默认；与实际落盘无关时也不写盘）。 */
   template: LaunchConfig
-  /** 10 行：9 个可改字段 + 只读的 title。 */
+  /** 11 行：10 个可改字段 + 只读的 title。 */
   fields: FieldView[]
   candidates: CandidateSet
   /** 逐字段标注候选是宿主给的还是内置兜底。 */
@@ -493,6 +495,13 @@ function buildFields(
         : `工作会话落点目录：${current.workDir}（落位时映射到所属已注册工作区）`,
     },
     {
+      name: 'turnTimeoutMinutes',
+      kind: 'number',
+      editable: true,
+      value: current.turnTimeoutMinutes,
+      hint: `默认 ${DEFAULT_TURN_TIMEOUT_MINUTES} 分钟。仅对 Bot 自己的当前会话生效（工作会话、子代理、普通用户会话不提醒）：同一轮连续运行超过阈值只提醒一次，下一轮重新计时；只向正在跑的这一轮 steer 插一句提醒，不自动停、不取消、不改权限、不打断工具调用。填 0 或留空＝关闭；改动从下一轮开始生效。`,
+    },
+    {
       name: 'title',
       kind: 'text',
       editable: false,
@@ -532,6 +541,8 @@ async function readSnapshot(host: PanelHostCtx, extra: { reordered?: boolean } =
     folder: 'host',
     // workDir 同 folder：纯文本框，不查宿主注册表。
     workDir: 'host',
+    // turnTimeoutMinutes 是插件自身的提醒阈值，固定默认 5 分钟，不读宿主默认。
+    turnTimeoutMinutes: 'host',
   }
   const snapshot: PanelSnapshot = {
     current,
@@ -669,6 +680,28 @@ async function readPatch(host: PanelHostCtx, body: Record<string, unknown>): Pro
       patch[field] = value
       continue
     }
+    if (field === 'turnTimeoutMinutes') {
+      // 数字框的 onChange 交出的是字符串：空串＝关闭，非空按数字解析后交给 validateLaunchConfig 统一验范围；
+      // JSON 调用方也可直接给 number。错误统一由校验层报 config-invalid / 400，一个字节都不写。
+      if (typeof value === 'number') {
+        patch[field] = value
+        continue
+      }
+      if (typeof value === 'string') {
+        const trimmed = value.trim()
+        if (trimmed === '') {
+          patch[field] = ''
+          continue
+        }
+        const parsed = Number(trimmed)
+        if (!Number.isFinite(parsed)) {
+          throw new SessionCreateError('config-invalid', 'launch-options.json: turnTimeoutMinutes 必须是非负有限数或留空（0 或留空＝关闭）')
+        }
+        patch[field] = parsed
+        continue
+      }
+      throw new SessionCreateError('config-invalid', 'launch-options.json: turnTimeoutMinutes 必须是非负有限数或留空（0 或留空＝关闭）')
+    }
     if (typeof value !== 'string') {
       throw new SessionCreateError('config-invalid', `launch-options.json: ${field} 必须是字符串`)
     }
@@ -772,7 +805,7 @@ export function installPanel(ctx: unknown): void {
     inject.call(host, ['webServer'], (inner: unknown) => {
       const webServer = (inner as { webServer?: WebServerLike } | undefined)?.webServer
       if (webServer === undefined || typeof webServer.register !== 'function') return
-      // 端点按匿名准入：表单是给人用的，没有凭据也打得开。能写的东西只有配置里那 9 个字段，
+      // 端点按匿名准入：表单是给人用的，没有凭据也打得开。能写的东西只有配置里那 10 个字段，
       // 不含凭据与路径。重复 (kind, path) 会抛（同一插件被加载两次），吞掉即可：路由是幂等的。
       try {
         webServer.register?.({

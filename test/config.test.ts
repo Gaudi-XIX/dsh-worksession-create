@@ -6,8 +6,10 @@ import { TEST_TIMEOUT_MS, uniqueTmpRoot } from './helpers/tmp-root'
 setDefaultTimeout(TEST_TIMEOUT_MS)
 import {
   DEFAULT_LAUNCH_CONFIG,
+  DEFAULT_TURN_TIMEOUT_MINUTES,
   LAUNCH_OPTIONS_ENV,
   LAUNCH_OPTIONS_FILE,
+  MAX_TURN_TIMEOUT_MINUTES,
   loadLaunchConfig,
 } from '../src/config'
 
@@ -38,6 +40,10 @@ describe('launch-options.json 本地启动配置', () => {
     expect(text).toContain(`"model": ""`)
     expect(text).toContain(`"allowVariableWorkspace": false`)
     expect(text).toContain('allowVariableWorkspace')
+    expect(text).toContain('"turnTimeoutMinutes": 5')
+    expect(text).toContain('turnTimeoutMinutes: 派单对话（Bot 自己的当前会话）单轮运行超时提醒阈值，单位分钟，默认 5')
+    expect(text).toContain('填 0 或留空（空串）＝关闭')
+    expect(DEFAULT_TURN_TIMEOUT_MINUTES).toBe(5)
     expect(text.split('\n').filter(line => line.trimStart().startsWith('//')).length).toBeGreaterThan(3)
   })
 
@@ -80,6 +86,7 @@ describe('launch-options.json 本地启动配置', () => {
       folder: '',
       workDir: '',
       allowVariableWorkspace: false,
+      turnTimeoutMinutes: 5,
     })
   })
 
@@ -97,6 +104,39 @@ describe('launch-options.json 本地启动配置', () => {
       '',
     ].join('\n'))
     expect(loadLaunchConfig({ env: envOf(path), log: () => {} })).toEqual(DEFAULT_LAUNCH_CONFIG)
+  })
+
+  test('旧配置缺 turnTimeoutMinutes 字段时按默认 5 分钟读（向后兼容）', async () => {
+    const dir = await mkdtemp(join(caseRoot, 'legacy-turn-timeout-'))
+    const path = join(dir, LAUNCH_OPTIONS_FILE)
+    // 0.18.0 及更早的完整 9 键配置：没有 turnTimeoutMinutes。
+    await writeFile(path, JSON.stringify({
+      model: '',
+      effort: '',
+      permission: 'danger-full-access',
+      preset: 'auto',
+      team_mode: false,
+      workspace: '',
+      folder: '',
+      workDir: '',
+      allowVariableWorkspace: false,
+    }), 'utf8')
+    expect(loadLaunchConfig({ env: envOf(path), log: () => {} }).turnTimeoutMinutes).toBe(5)
+  })
+
+  test('turnTimeoutMinutes：自定义数值生效（可小数）；0 或空串/纯空白＝关闭；模板默认 5', async () => {
+    const dir = await mkdtemp(join(caseRoot, 'turn-timeout-'))
+    const path = join(dir, LAUNCH_OPTIONS_FILE)
+    const write = async (turnTimeoutMinutes: unknown) => {
+      await writeFile(path, JSON.stringify({ ...DEFAULT_LAUNCH_CONFIG, turnTimeoutMinutes }), 'utf8')
+      return loadLaunchConfig({ env: envOf(path), log: () => {} }).turnTimeoutMinutes
+    }
+    expect(await write(12)).toBe(12)
+    expect(await write(2.5)).toBe(2.5)
+    expect(await write(0)).toBe(0)
+    expect(await write('')).toBe('')
+    expect(await write('   ')).toBe('')
+    expect(await write(MAX_TURN_TIMEOUT_MINUTES)).toBe(MAX_TURN_TIMEOUT_MINUTES)
   })
 
   test('缺 allowVariableWorkspace 字段时按 false 读（向后兼容）', async () => {
@@ -149,6 +189,7 @@ describe('launch-options.json 本地启动配置', () => {
     expect(loaded.folder).toBe('C:\\proj')
     expect(loaded.workDir).toBe('C:\\work-session')
     expect(loaded.allowVariableWorkspace).toBe(false)
+    expect(loaded.turnTimeoutMinutes).toBe(5)
 
     const fresh = join(dir, 'fresh', LAUNCH_OPTIONS_FILE)
     loadLaunchConfig({ env: envOf(fresh), log: () => {} })
@@ -157,6 +198,7 @@ describe('launch-options.json 本地启动配置', () => {
     expect(text).toContain('"folder": ""')
     expect(text).toContain('"workDir": ""')
     expect(text).toContain('"allowVariableWorkspace": false')
+    expect(text).toContain('"turnTimeoutMinutes": 5')
     expect(text).toContain('// workspace: 空串＝不指定工作区')
     expect(text).toContain('// folder: 只在 workspace/workDir 为空时生效')
     expect(text).toContain('// workDir: 工作会话落点目录')
@@ -177,6 +219,11 @@ describe('launch-options.json 本地启动配置', () => {
       '{"folder":true}',
       '{"workDir":42}',
       '{"allowVariableWorkspace":"yes"}',
+      '{"turnTimeoutMinutes":"5"}',
+      '{"turnTimeoutMinutes":-1}',
+      '{"turnTimeoutMinutes":null}',
+      '{"turnTimeoutMinutes":true}',
+      `{"turnTimeoutMinutes":${MAX_TURN_TIMEOUT_MINUTES + 1}}`,
       '[]',
       '{broken',
     ]
@@ -230,6 +277,7 @@ describe('launch-options.json 本地启动配置', () => {
       folder: '',
       workDir: '',
       allowVariableWorkspace: false,
+      turnTimeoutMinutes: 5,
     })
     const text = await readFile(path, 'utf8')
     expect(text).toContain('"model": "prov-a/grp/pool"')
@@ -248,6 +296,7 @@ describe('launch-options.json 本地启动配置', () => {
       folder: '',
       workDir: '',
       allowVariableWorkspace: false,
+      turnTimeoutMinutes: 5,
     })
   })
 

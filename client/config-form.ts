@@ -46,6 +46,7 @@ const LABELS: Record<FieldName, string> = {
   workspace: '工作区',
   folder: '文件夹',
   workDir: '工作会话落点目录',
+  turnTimeoutMinutes: '单轮超时提醒（分钟）',
   title: '标题',
 }
 
@@ -228,6 +229,7 @@ export function renderLaunchTree(deps: ClientDeps, snapshot: PanelSnapshot | nul
       control = h(Input, {
         id,
         type: field.kind === 'number' ? 'number' : 'text',
+        ...(field.kind === 'number' ? { min: 0, step: 'any' } : {}),
         value: typeof value === 'number' ? String(value) : (typeof value === 'string' ? value : ''),
         disabled,
         spellCheck: false,

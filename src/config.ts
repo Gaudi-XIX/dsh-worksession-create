@@ -24,6 +24,9 @@ export type LaunchConfig = {
   // false（默认）：create_session 不接受调用方显式传 workspace/folder，只使用本配置里的默认落点。
   // true：允许显式传入 workspace/folder，但 folder 必须解析到包含它的已注册工作区（最长路径前缀匹配），不得生成未分组会话。
   allowVariableWorkspace: boolean
+  // 派单对话（Bot 自己的当前会话）单轮运行超时提醒阈值，单位分钟；默认 5。
+  // 0 或空串 '' 表示关闭；同一轮连续运行超过该值只提醒一次，下一轮重新计时。
+  turnTimeoutMinutes: number | ''
 }
 
 // preset 字段的两个特殊值（不是宿主里真有的预设名）：
@@ -33,6 +36,13 @@ export type LaunchConfig = {
 export const PRESET_DEFAULT_MARK = 'auto'
 export const PRESET_HOST_MARK = 'default'
 export const PRESET_SPECIAL_MARKS = [PRESET_DEFAULT_MARK, PRESET_HOST_MARK]
+
+// 派单对话单轮超时提醒的默认阈值（分钟）：用户 2026-12-27 拍板默认 5 分钟。
+// 提示语里的分钟数取当次配置值，不在提醒文案里写死这个默认值。
+export const DEFAULT_TURN_TIMEOUT_MINUTES = 5
+// setTimeout 的延迟上限是 2^31-1 毫秒（2147483647 ms）：分钟数超过这个上限会被宿主截成 1 ms 立即触发，
+// 所以配置层直接拒绝，而不是悄悄截断或溢出。35791 分钟 = 2147460000 ms。
+export const MAX_TURN_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / 60_000)
 
 export const DEFAULT_LAUNCH_CONFIG: LaunchConfig = {
   model: '',
@@ -44,6 +54,7 @@ export const DEFAULT_LAUNCH_CONFIG: LaunchConfig = {
   folder: '',
   workDir: '',
   allowVariableWorkspace: false,
+  turnTimeoutMinutes: DEFAULT_TURN_TIMEOUT_MINUTES,
 }
 
 const CONFIG_KEYS = new Set(Object.keys(DEFAULT_LAUNCH_CONFIG))
@@ -105,6 +116,7 @@ function renderTemplate(config: LaunchConfig): string {
     folder: config.folder,
     workDir: config.workDir,
     allowVariableWorkspace: config.allowVariableWorkspace,
+    turnTimeoutMinutes: config.turnTimeoutMinutes,
   }, null, 2)
   return `// launch-options.json — session.create 的本地启动选项
 // 只改值；整行 // 是注释，loader 会剥掉。未知字段、错类型都会让派单失败。
@@ -124,6 +136,9 @@ function renderTemplate(config: LaunchConfig): string {
 // folder: 只在 workspace/workDir 为空时生效；写一个已存在的目录路径，落位时会映射到包含它的已注册工作区。
 // workDir: 工作会话落点目录；非空＝派出去的工作会话统一落到这里（已存在的目录），优先于 workspace/folder；
 //          落位时会映射到包含它的已注册工作区。
+// turnTimeoutMinutes: 派单对话（Bot 自己的当前会话）单轮运行超时提醒阈值，单位分钟，默认 ${DEFAULT_TURN_TIMEOUT_MINUTES}；
+//          同一轮连续运行超过该值只提醒一次，下一轮重新计时；只 steer 插一句提醒，不自动停；
+//          填 0 或留空（空串）＝关闭。修改从下一轮 turn/start 起生效。
 //
 // required 是 session.create 的单次参数（能力标签数组，如 ["files","bash","subagent"]），
 // 它跟着「这一单要什么工具」走，不写进本文件。
@@ -159,6 +174,23 @@ function validateOptionalBoolean(value: unknown, field: string, fallback: boolea
   return value
 }
 
+// turnTimeoutMinutes 是后来才加的字段：缺省按 DEFAULT_TURN_TIMEOUT_MINUTES（5 分钟）；显式 0 或空串表示关闭。
+// 非负有限数（可小数）才合法；非空字符串不是数字（JSON 里应写数字，空串只表示关闭），错类型 fail-closed。
+function validateTurnTimeoutMinutes(value: unknown): number | '' {
+  if (value === undefined) return DEFAULT_TURN_TIMEOUT_MINUTES
+  if (typeof value === 'string') {
+    if (value.trim() === '') return ''
+    throw invalid('launch-options.json: turnTimeoutMinutes 必须是非负有限数或空串（0 或留空＝关闭）')
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw invalid('launch-options.json: turnTimeoutMinutes 必须是非负有限数或空串（0 或留空＝关闭）')
+  }
+  if (value > MAX_TURN_TIMEOUT_MINUTES) {
+    throw invalid(`launch-options.json: turnTimeoutMinutes 不能超过 ${MAX_TURN_TIMEOUT_MINUTES} 分钟（受计时器上限约束）`)
+  }
+  return value === 0 ? 0 : value
+}
+
 export function validateLaunchConfig(value: unknown): LaunchConfig {
   if (!isPlainObject(value)) throw invalid('launch-options.json: 顶层必须是对象')
   for (const key of Object.keys(value)) {
@@ -190,6 +222,7 @@ export function validateLaunchConfig(value: unknown): LaunchConfig {
   const folderValue = validateOptionalString(value.folder, 'folder')
   const workDirValue = validateOptionalString(value.workDir, 'workDir')
   const allowVariableWorkspace = validateOptionalBoolean(value.allowVariableWorkspace, 'allowVariableWorkspace', false)
+  const turnTimeoutMinutes = validateTurnTimeoutMinutes(value.turnTimeoutMinutes)
 
   return {
     model,
@@ -201,6 +234,7 @@ export function validateLaunchConfig(value: unknown): LaunchConfig {
     folder: folderValue,
     workDir: workDirValue,
     allowVariableWorkspace,
+    turnTimeoutMinutes,
   }
 }
 

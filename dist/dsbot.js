@@ -36,6 +36,24 @@ function botNameOf(bot, fallbackId) {
 function loadBotState(opts) {
   return readBotState(opts.botStatePath ?? defaultBotStatePath(opts.env, opts.home));
 }
+function mainBotSessionIds(opts = {}) {
+  const ids = new Set;
+  const state = loadBotState(opts);
+  if (state === undefined)
+    return ids;
+  for (const bot of Object.values(state.bots)) {
+    const sessionId = currentSessionOf(bot);
+    if (sessionId !== "")
+      ids.add(sessionId);
+  }
+  return ids;
+}
+function isMainBotSession(sessionId, opts = {}) {
+  const wanted = (sessionId ?? "").trim();
+  if (wanted === "")
+    return false;
+  return mainBotSessionIds(opts).has(wanted);
+}
 function resolveBotOfSession(sessionId, opts = {}) {
   const wanted = (sessionId ?? "").trim();
   if (wanted === "")
@@ -103,6 +121,9 @@ class IdentityResolver {
       return;
     return { botId: found.botId, botName: found.botName };
   }
+  isCurrentBotSession(sessionId) {
+    return isMainBotSession(sessionId, this.opts);
+  }
   resolveReceiptTarget(record) {
     const ledgerId = typeof record?.dispatcherSessionId === "string" ? record.dispatcherSessionId : "";
     const refValue = typeof record?.dispatcherRef === "string" ? record.dispatcherRef : "";
@@ -159,6 +180,9 @@ class WorksessionIdentityService extends Service {
   }
   resolveReceiptTarget(record) {
     return this.impl.resolveReceiptTarget(record);
+  }
+  isCurrentBotSession(sessionId) {
+    return this.impl.isCurrentBotSession(sessionId);
   }
 }
 function dsbotIdentityAvailable(env = process.env, home = homedir2()) {

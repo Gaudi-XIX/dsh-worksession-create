@@ -7,6 +7,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { installAutoResume } from './autoresume'
 import { installToolGuards } from './guards'
 import { installPanel } from './panel'
+import { installTurnReminder } from './turn-reminder'
 import {
   SessionCreateError,
   createSessionIn,
@@ -373,6 +374,11 @@ export function apply(ctx: HostCtx): void {
   installPanel(ctx)
 
   installDispatchNotify(ctx)
+
+  // 派单对话单轮运行超时提醒（2026-12-27 用户拍板）：只听 turn/start · turn/end，只盯 Bot 自己的当前会话
+  // （可选 DSBot 身份行的 isCurrentBotSession），到点用 controller.prompt(mode:'steer') 插一句提醒；
+  // 不 cancel、不自动停、不改权限、不额外调用模型。计时器挂 unref，turn/end 清除，随插件 fiber 卸载清理。
+  installTurnReminder(ctx)
 
   // 宿主启动自检（2026-10-28 用户要求）：延迟几秒读盘上的接手指针，把「刚重启过、先读指针」
   // 投给指针里指定的会话。整段 fail-open、不阻塞宿主启动；细节与判据见 src/autoresume.ts。

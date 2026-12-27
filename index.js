@@ -241,6 +241,8 @@ var LAUNCH_OPTIONS_ENV = "DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS";
 var LAUNCH_OPTIONS_FILE = "launch-options.json";
 var PRESET_DEFAULT_MARK = "auto";
 var PRESET_HOST_MARK = "default";
+var DEFAULT_TURN_TIMEOUT_MINUTES = 5;
+var MAX_TURN_TIMEOUT_MINUTES = Math.floor(2147483647 / 60000);
 var DEFAULT_LAUNCH_CONFIG = {
   model: "",
   effort: "",
@@ -250,7 +252,8 @@ var DEFAULT_LAUNCH_CONFIG = {
   workspace: "",
   folder: "",
   workDir: "",
-  allowVariableWorkspace: false
+  allowVariableWorkspace: false,
+  turnTimeoutMinutes: DEFAULT_TURN_TIMEOUT_MINUTES
 };
 var CONFIG_KEYS = new Set(Object.keys(DEFAULT_LAUNCH_CONFIG));
 function hostInitialConfig(host) {
@@ -290,7 +293,8 @@ function renderTemplate(config) {
     workspace: config.workspace,
     folder: config.folder,
     workDir: config.workDir,
-    allowVariableWorkspace: config.allowVariableWorkspace
+    allowVariableWorkspace: config.allowVariableWorkspace,
+    turnTimeoutMinutes: config.turnTimeoutMinutes
   }, null, 2);
   return `// launch-options.json — session.create 的本地启动选项
 // 只改值；整行 // 是注释，loader 会剥掉。未知字段、错类型都会让派单失败。
@@ -310,6 +314,9 @@ function renderTemplate(config) {
 // folder: 只在 workspace/workDir 为空时生效；写一个已存在的目录路径，落位时会映射到包含它的已注册工作区。
 // workDir: 工作会话落点目录；非空＝派出去的工作会话统一落到这里（已存在的目录），优先于 workspace/folder；
 //          落位时会映射到包含它的已注册工作区。
+// turnTimeoutMinutes: 派单对话（Bot 自己的当前会话）单轮运行超时提醒阈值，单位分钟，默认 ${DEFAULT_TURN_TIMEOUT_MINUTES}；
+//          同一轮连续运行超过该值只提醒一次，下一轮重新计时；只 steer 插一句提醒，不自动停；
+//          填 0 或留空（空串）＝关闭。修改从下一轮 turn/start 起生效。
 //
 // required 是 session.create 的单次参数（能力标签数组，如 ["files","bash","subagent"]），
 // 它跟着「这一单要什么工具」走，不写进本文件。
@@ -342,6 +349,22 @@ function validateOptionalBoolean(value, field, fallback) {
     throw invalid(`launch-options.json: ${field} 必须是布尔值`);
   return value;
 }
+function validateTurnTimeoutMinutes(value) {
+  if (value === undefined)
+    return DEFAULT_TURN_TIMEOUT_MINUTES;
+  if (typeof value === "string") {
+    if (value.trim() === "")
+      return "";
+    throw invalid("launch-options.json: turnTimeoutMinutes 必须是非负有限数或空串（0 或留空＝关闭）");
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw invalid("launch-options.json: turnTimeoutMinutes 必须是非负有限数或空串（0 或留空＝关闭）");
+  }
+  if (value > MAX_TURN_TIMEOUT_MINUTES) {
+    throw invalid(`launch-options.json: turnTimeoutMinutes 不能超过 ${MAX_TURN_TIMEOUT_MINUTES} 分钟（受计时器上限约束）`);
+  }
+  return value === 0 ? 0 : value;
+}
 function validateLaunchConfig(value) {
   if (!isPlainObject(value))
     throw invalid("launch-options.json: 顶层必须是对象");
@@ -372,6 +395,7 @@ function validateLaunchConfig(value) {
   const folderValue = validateOptionalString(value.folder, "folder");
   const workDirValue = validateOptionalString(value.workDir, "workDir");
   const allowVariableWorkspace = validateOptionalBoolean(value.allowVariableWorkspace, "allowVariableWorkspace", false);
+  const turnTimeoutMinutes = validateTurnTimeoutMinutes(value.turnTimeoutMinutes);
   return {
     model,
     effort,
@@ -381,7 +405,8 @@ function validateLaunchConfig(value) {
     workspace: workspaceValue,
     folder: folderValue,
     workDir: workDirValue,
-    allowVariableWorkspace
+    allowVariableWorkspace,
+    turnTimeoutMinutes
   };
 }
 function configPath(options) {
@@ -3255,7 +3280,8 @@ var EDITABLE_FIELDS = [
   "allowVariableWorkspace",
   "workspace",
   "folder",
-  "workDir"
+  "workDir",
+  "turnTimeoutMinutes"
 ];
 var BODY_LIMIT_BYTES = 64 * 1024;
 function serviceOf(host, name) {
@@ -3548,6 +3574,13 @@ function buildFields(current, template, candidates, modelState, hostDefaults) {
       hint: current.workDir === "" ? "工作会话落点目录：填一个已存在的目录，没显式给位置的工作会话优先落到这里（落位时映射到所属已注册工作区）" : `工作会话落点目录：${current.workDir}（落位时映射到所属已注册工作区）`
     },
     {
+      name: "turnTimeoutMinutes",
+      kind: "number",
+      editable: true,
+      value: current.turnTimeoutMinutes,
+      hint: `默认 ${DEFAULT_TURN_TIMEOUT_MINUTES} 分钟。仅对 Bot 自己的当前会话生效（工作会话、子代理、普通用户会话不提醒）：同一轮连续运行超过阈值只提醒一次，下一轮重新计时；只向正在跑的这一轮 steer 插一句提醒，不自动停、不取消、不改权限、不打断工具调用。填 0 或留空＝关闭；改动从下一轮开始生效。`
+    },
+    {
       name: "title",
       kind: "text",
       editable: false,
@@ -3583,7 +3616,8 @@ async function readSnapshot(host, extra = {}) {
     allowVariableWorkspace: "host",
     workspace: workspaceState.source,
     folder: "host",
-    workDir: "host"
+    workDir: "host",
+    turnTimeoutMinutes: "host"
   };
   const snapshot = {
     current,
@@ -3714,6 +3748,26 @@ async function readPatch(host, body) {
       patch[field] = value;
       continue;
     }
+    if (field === "turnTimeoutMinutes") {
+      if (typeof value === "number") {
+        patch[field] = value;
+        continue;
+      }
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed === "") {
+          patch[field] = "";
+          continue;
+        }
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed)) {
+          throw new SessionCreateError("config-invalid", "launch-options.json: turnTimeoutMinutes 必须是非负有限数或留空（0 或留空＝关闭）");
+        }
+        patch[field] = parsed;
+        continue;
+      }
+      throw new SessionCreateError("config-invalid", "launch-options.json: turnTimeoutMinutes 必须是非负有限数或留空（0 或留空＝关闭）");
+    }
     if (typeof value !== "string") {
       throw new SessionCreateError("config-invalid", `launch-options.json: ${field} 必须是字符串`);
     }
@@ -3829,6 +3883,310 @@ function installPanel(ctx) {
       } catch {}
     });
   } catch {}
+}
+
+// src/turn-reminder.ts
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { homedir as homedir5 } from "node:os";
+var TURN_REMINDER_PROMPT_TIMEOUT_MS = 1e4;
+var TURN_REMINDER_EFFECT_LABEL = "dsh-worksession-create: turn timeout reminder";
+function reasonOf4(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function unrefHandle(handle) {
+  try {
+    handle?.unref?.();
+  } catch {}
+}
+function scheduleUnrefTimer(fn, ms) {
+  const handle = setTimeout(() => {
+    fn();
+  }, ms);
+  unrefHandle(handle);
+  return handle;
+}
+function cancelScheduledTimer(handle) {
+  clearTimeout(handle);
+}
+function turnTimeoutReminderText(minutes) {
+  return "[单轮运行超时提醒] 本轮已连续运行超过 " + minutes + " 分钟。" + "派单对话只做判断，不跑长活；如果这是执行类长活，请停手，把它交给工作对话（用 create_session 派发，或用 session_message 续投已有工作会话），不要在本轮继续执行。" + "这只是提醒：不会自动停止或取消本轮，也不打断正在进行的工具调用。";
+}
+function createTurnReminder(deps = {}) {
+  const now = deps.now ?? (() => Date.now());
+  const setTimer = deps.setTimer ?? scheduleUnrefTimer;
+  const clearTimer = deps.clearTimer ?? cancelScheduledTimer;
+  const log = deps.log ?? ((line) => console.warn("[dsh-worksession-create] " + line));
+  const configOf = deps.configOf ?? (() => loadLaunchConfig({ env: deps.env, home: deps.home }));
+  const identityOf = deps.identityOf ?? (() => {
+    return;
+  });
+  const controllerOf2 = deps.controllerOf ?? (() => {
+    return;
+  });
+  const active = new Map;
+  let disposed = false;
+  function isCurrentBotSession(sessionId, state) {
+    if (disposed || state.cancelled || active.get(sessionId) !== state)
+      return false;
+    try {
+      const identity = identityOf();
+      return typeof identity?.isCurrentBotSession === "function" && identity.isCurrentBotSession(sessionId) === true;
+    } catch {
+      return false;
+    }
+  }
+  async function isWorkLedgerTarget(sessionId) {
+    const path = deps.ledgerPath ?? defaultLedgerPath(deps.env ?? process.env, deps.home ?? homedir5());
+    const records = await readLedger(path);
+    return records.some((record) => record.sessionId === sessionId);
+  }
+  function drop(sessionId, state) {
+    state.cancelled = true;
+    if (state.timer !== undefined) {
+      clearTimer(state.timer);
+      state.timer = undefined;
+    }
+    if (active.get(sessionId) === state)
+      active.delete(sessionId);
+  }
+  function cancel(sessionId) {
+    const state = active.get(sessionId);
+    if (state === undefined)
+      return;
+    drop(sessionId, state);
+    state.abort?.abort();
+  }
+  async function fire(sessionId, state) {
+    if (disposed || state.cancelled || state.fired || active.get(sessionId) !== state)
+      return;
+    state.fired = true;
+    state.timer = undefined;
+    try {
+      if (!isCurrentBotSession(sessionId, state))
+        return;
+      if (await isWorkLedgerTarget(sessionId))
+        return;
+      if (disposed || state.cancelled || active.get(sessionId) !== state)
+        return;
+      const controller = controllerOf2();
+      if (controller === undefined || typeof controller.prompt !== "function") {
+        log("turn timeout reminder for " + sessionId + " was not sent: this harness has no sessionController.prompt.");
+        return;
+      }
+      let status;
+      try {
+        const resolved = typeof controller.resolveAgent === "function" ? await controller.resolveAgent(sessionId) : undefined;
+        status = resolved?.agent?.status;
+      } catch (error) {
+        if (!disposed && !state.cancelled) {
+          log("turn timeout reminder for " + sessionId + " was not sent: could not confirm the target is running (" + reasonOf4(error) + ").");
+        }
+        return;
+      }
+      if (disposed || state.cancelled || active.get(sessionId) !== state)
+        return;
+      if (status !== "running") {
+        if (!disposed && !state.cancelled) {
+          log("turn timeout reminder for " + sessionId + " was skipped: the target is not running (" + (status === undefined ? "status unreported" : String(status)) + ").");
+        }
+        return;
+      }
+      const abort = new AbortController;
+      state.abort = abort;
+      const timeout = AbortSignal.timeout(TURN_REMINDER_PROMPT_TIMEOUT_MS);
+      const anySignal = AbortSignal.any;
+      const signal = typeof anySignal === "function" ? anySignal.call(AbortSignal, [abort.signal, timeout]) : timeout;
+      await controller.prompt({
+        requestId: randomUUID3(),
+        sessionId,
+        mode: "steer",
+        content: [{ type: "text", text: turnTimeoutReminderText(state.minutes) }]
+      }, signal);
+    } catch (error) {
+      if (!disposed && !state.cancelled) {
+        log("turn timeout reminder for " + sessionId + " could not be delivered (" + reasonOf4(error) + "); it will not be retried in this turn.");
+      }
+    } finally {
+      state.abort = undefined;
+    }
+  }
+  async function handleEvent(session, event) {
+    if (disposed)
+      return;
+    const sessionId = typeof session?.id === "string" ? session.id : "";
+    if (sessionId === "")
+      return;
+    const payload = event;
+    const type = payload?.type;
+    if (type === "turn/end") {
+      cancel(sessionId);
+      return;
+    }
+    if (type !== "turn/start")
+      return;
+    const turn = typeof payload?.data?.turn === "number" && Number.isFinite(payload.data.turn) ? payload.data.turn : undefined;
+    const previous = active.get(sessionId);
+    if (previous !== undefined && !previous.cancelled) {
+      if (turn !== undefined && previous.turn === turn)
+        return;
+      drop(sessionId, previous);
+      previous.abort?.abort();
+    }
+    const state = {
+      ...turn === undefined ? {} : { turn },
+      minutes: 0,
+      startedAt: now(),
+      dueAt: 0,
+      fired: false,
+      cancelled: false
+    };
+    active.set(sessionId, state);
+    let minutes;
+    try {
+      minutes = configOf().turnTimeoutMinutes;
+    } catch (error) {
+      drop(sessionId, state);
+      log("turn timeout reminder could not read launch-options.json (" + reasonOf4(error) + "); no reminder is scheduled for " + sessionId + ".");
+      return;
+    }
+    if (minutes === "" || minutes === 0) {
+      drop(sessionId, state);
+      return;
+    }
+    if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes < 0) {
+      drop(sessionId, state);
+      log("turn timeout reminder ignored an invalid threshold for " + sessionId + "; expected non-negative minutes or blank.");
+      return;
+    }
+    let workTarget = false;
+    try {
+      workTarget = await isWorkLedgerTarget(sessionId);
+    } catch (error) {
+      if (!disposed && active.get(sessionId) === state) {
+        drop(sessionId, state);
+        log("turn timeout reminder skipped for " + sessionId + ": the dispatch ledger could not be read (" + reasonOf4(error) + ").");
+      }
+      return;
+    }
+    if (disposed || state.cancelled || active.get(sessionId) !== state)
+      return;
+    if (workTarget) {
+      drop(sessionId, state);
+      return;
+    }
+    if (!isCurrentBotSession(sessionId, state)) {
+      drop(sessionId, state);
+      return;
+    }
+    const delayMs = Math.max(1, Math.round(minutes * 60000));
+    state.minutes = minutes;
+    state.dueAt = state.startedAt + delayMs;
+    const remaining = Math.max(0, state.dueAt - now());
+    try {
+      const handle = setTimer(() => {
+        state.timer = undefined;
+        return fire(sessionId, state);
+      }, remaining);
+      if (state.cancelled || disposed || active.get(sessionId) !== state) {
+        clearTimer(handle);
+        return;
+      }
+      state.timer = handle;
+      if (deps.setTimer !== undefined)
+        unrefHandle(handle);
+    } catch (error) {
+      drop(sessionId, state);
+      log("turn timeout reminder could not be scheduled for " + sessionId + " (" + reasonOf4(error) + ").");
+    }
+  }
+  return {
+    async onEvent(session, event) {
+      try {
+        await handleEvent(session, event);
+      } catch (error) {
+        log("a session event could not be handled by the turn timeout reminder (" + reasonOf4(error) + ").");
+      }
+    },
+    dispose() {
+      if (disposed)
+        return;
+      disposed = true;
+      for (const state of active.values()) {
+        state.cancelled = true;
+        if (state.timer !== undefined) {
+          clearTimer(state.timer);
+          state.timer = undefined;
+        }
+        state.abort?.abort();
+      }
+      active.clear();
+    },
+    pending() {
+      return [...active.entries()].filter(([, state]) => !state.cancelled && state.minutes > 0).map(([sessionId, state]) => ({
+        sessionId,
+        ...state.turn === undefined ? {} : { turn: state.turn },
+        minutes: state.minutes,
+        dueAt: state.dueAt,
+        fired: state.fired
+      }));
+    }
+  };
+}
+function installTurnReminder(ctx, opts = {}) {
+  const on = ctx?.on;
+  if (typeof on !== "function") {
+    console.warn("[dsh-worksession-create] this harness context has no on hook, so the turn timeout reminder cannot watch turns; the four tools still work.");
+    return;
+  }
+  const reminder = createTurnReminder({
+    ...opts,
+    controllerOf: opts.controllerOf ?? (() => resolveServices(ctx).sessionController),
+    identityOf: opts.identityOf ?? (() => {
+      try {
+        return ctx.get?.(WORKSESSION_IDENTITY_SERVICE);
+      } catch {
+        return;
+      }
+    })
+  });
+  let removeListener;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned)
+      return;
+    cleaned = true;
+    reminder.dispose();
+    try {
+      removeListener?.();
+    } catch {}
+  };
+  const attach = () => {
+    const disposer = on.call(ctx, "session/event", (session, event) => {
+      reminder.onEvent(session, event);
+    });
+    if (typeof disposer === "function")
+      removeListener = disposer;
+  };
+  const effect = ctx.effect;
+  try {
+    if (typeof effect === "function") {
+      effect.call(ctx, () => {
+        attach();
+        return cleanup;
+      }, TURN_REMINDER_EFFECT_LABEL);
+    } else {
+      attach();
+    }
+  } catch (error) {
+    cleanup();
+    console.warn("[dsh-worksession-create] the turn timeout reminder could not be attached (" + reasonOf4(error) + "); it is not active.");
+    return;
+  }
+  return {
+    onEvent: reminder.onEvent,
+    pending: reminder.pending,
+    dispose: cleanup
+  };
 }
 
 // src/preset-prompt.ts
@@ -4151,6 +4509,7 @@ function apply(ctx) {
   refreshCreateDescription(createTool, ctx, presetState);
   installPanel(ctx);
   installDispatchNotify(ctx);
+  installTurnReminder(ctx);
   installAutoResume(ctx);
 }
 export {

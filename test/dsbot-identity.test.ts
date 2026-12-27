@@ -1,4 +1,4 @@
-// 身份三方法单元测试：resolveReturnTarget / resolveDispatchingBot / resolveReceiptTarget。
+// 身份四方法单元测试：resolveReturnTarget / resolveDispatchingBot / resolveReceiptTarget / isCurrentBotSession。
 // 逐例覆盖 id/name/role/alias/sessionId 命中、session- 字面、永不抛的失败语义，
 // 以及四层降级与老账 dispatcherBotId 兼容。
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
@@ -76,6 +76,41 @@ describe('resolveDispatchingBot', () => {
     })
     expect(createIdentity({ botStatePath: STATE }).resolveDispatchingBot('chief-old')).toBeUndefined()
     expect(resolveBotOfSession('chief-old', { botStatePath: STATE })).toBeUndefined()
+  })
+})
+
+describe('isCurrentBotSession（单轮超时提醒守门）', () => {
+  test('只认 bots[*].sessionId 当前会话；旧 segments、其他会话、空串都不算', () => {
+    writeState({
+      'bot-a': { name: '甲', sessionId: 'current-a', segments: [{ sessionId: 'old-a' }, { sessionId: 'shared-old' }] },
+      'bot-b': { name: '乙', sessionId: 'current-b', segments: [{ sessionId: 'old-b' }, { sessionId: 'shared-old' }] },
+      'bot-no-session': { name: '无会话', segments: [{ sessionId: 'old-only' }] },
+    })
+    const id = createIdentity({ botStatePath: STATE })
+    expect(id.isCurrentBotSession('current-a')).toBe(true)
+    expect(id.isCurrentBotSession('current-b')).toBe(true)
+    expect(id.isCurrentBotSession('old-a')).toBe(false)
+    expect(id.isCurrentBotSession('old-b')).toBe(false)
+    expect(id.isCurrentBotSession('shared-old')).toBe(false)
+    expect(id.isCurrentBotSession('old-only')).toBe(false)
+    expect(id.isCurrentBotSession('work-session-1')).toBe(false)
+    expect(id.isCurrentBotSession('user-plain')).toBe(false)
+    expect(id.isCurrentBotSession('')).toBe(false)
+    expect(id.isCurrentBotSession('   ')).toBe(false)
+  })
+
+  test('状态文件读不出/坏 JSON/形状不对 → 一律 false，不抛', () => {
+    const missing = createIdentity({ botStatePath: join(TMP_ROOT, 'missing.json') })
+    expect(() => missing.isCurrentBotSession('current-a')).not.toThrow()
+    expect(missing.isCurrentBotSession('current-a')).toBe(false)
+
+    const broken = join(TMP_ROOT, 'broken-state.json')
+    writeFileSync(broken, '{not json', 'utf8')
+    expect(createIdentity({ botStatePath: broken }).isCurrentBotSession('current-a')).toBe(false)
+
+    const wrongShape = join(TMP_ROOT, 'wrong-shape.json')
+    writeFileSync(wrongShape, JSON.stringify({ bots: [] }), 'utf8')
+    expect(createIdentity({ botStatePath: wrongShape }).isCurrentBotSession('current-a')).toBe(false)
   })
 })
 

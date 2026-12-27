@@ -46,7 +46,7 @@ type Services = {
 }
 
 type Snapshot = {
-  current: { model: string; effort: string; permission: string; preset: string; team_mode: boolean; allowVariableWorkspace: boolean; workspace: string; folder: string; workDir: string }
+  current: { model: string; effort: string; permission: string; preset: string; team_mode: boolean; allowVariableWorkspace: boolean; workspace: string; folder: string; workDir: string; turnTimeoutMinutes: number | '' }
   template: { model: string; preset: string; permission: string; allowVariableWorkspace: boolean }
   fields: { name: string; kind: string; editable: boolean; value: unknown; reason?: string; options?: { value: string; label: string }[]; hint?: string }[]
   candidates: {
@@ -164,6 +164,7 @@ function configText(overrides: Record<string, unknown> = {}): string {
     folder: '',
     workDir: '',
     allowVariableWorkspace: false,
+    turnTimeoutMinutes: 5,
     ...overrides,
   }
   return `${JSON.stringify(body, null, 2)}\n`
@@ -227,7 +228,7 @@ function fullServices(): Services {
   }
 }
 
-const EDITABLE = ['model', 'effort', 'permission', 'preset', 'team_mode', 'allowVariableWorkspace', 'workspace', 'folder', 'workDir']
+const EDITABLE = ['model', 'effort', 'permission', 'preset', 'team_mode', 'allowVariableWorkspace', 'workspace', 'folder', 'workDir', 'turnTimeoutMinutes']
 const ALL_FIELDS = [...EDITABLE, 'title']
 
 describe('设置面板路由', () => {
@@ -253,7 +254,7 @@ describe('设置面板路由', () => {
 })
 
 describe('GET /worksession-create/launch-options', () => {
-  test('返回 9 行字段视图、五组候选与逐字段 sources', async () => {
+  test('返回 11 行字段视图（10 可改 + title）、五组候选与逐字段 sources', async () => {
     const { path } = await tempConfig('get-host')
     await writeFile(path, configText({ model: 'magpie-gateway/group/pool', preset: 'cordis' }), 'utf8')
     const { ctx, routes } = fakeCtx({ services: fullServices() })
@@ -263,12 +264,24 @@ describe('GET /worksession-create/launch-options', () => {
     expect(reply.headers['content-type']).toContain('application/json')
     const json = JSON.parse(reply.text) as Snapshot
 
-    // 字段集恰为 9 个可改字段 ∪ {title}
-    expect(json.fields.length).toBe(10)
+    // 字段集恰为 10 个可改字段 ∪ {title}
+    expect(json.fields.length).toBe(11)
     expect(json.fields.map(field => field.name)).toEqual(ALL_FIELDS)
     expect(json.fields.filter(field => field.editable).map(field => field.name)).toEqual(EDITABLE)
     expect(json.current.preset).toBe('cordis')
+    expect(json.current.turnTimeoutMinutes).toBe(5)
     expect(json.template.model).toBe('magpie-gateway/group/pool')
+
+    // 单轮超时提醒：数字框、默认 5 分钟、语义写在 hint 里（0/空关闭、仅 Bot 当前会话、同一轮一次）。
+    const threshold = json.fields.find(field => field.name === 'turnTimeoutMinutes')
+    expect(threshold).toMatchObject({ kind: 'number', editable: true, value: 5 })
+    expect(threshold?.hint).toContain('默认 5 分钟')
+    expect(threshold?.hint).toContain('仅对 Bot 自己的当前会话生效')
+    expect(threshold?.hint).toContain('工作会话、子代理、普通用户会话不提醒')
+    expect(threshold?.hint).toContain('同一轮连续运行超过阈值只提醒一次，下一轮重新计时')
+    expect(threshold?.hint).toContain('填 0 或留空＝关闭')
+    expect(threshold?.hint).toContain('不自动停、不取消、不改权限、不打断工具调用')
+    expect(json.sources.turnTimeoutMinutes).toBe('host')
 
     // 候选来自宿主：preset 两档（auto/default 是字段选项里的特殊值，不在 candidates 里）
     expect(json.candidates.presets.map(option => option.value)).toEqual(['standard', 'cordis'])
@@ -514,7 +527,7 @@ describe('GET /worksession-create/launch-options', () => {
     const json = JSON.parse(reply.text) as Snapshot
     expect(json.sources.model).toBe('fallback')
     expect(json.sources.effort).toBe('fallback')
-    for (const name of ['preset', 'permission', 'workspace', 'team_mode', 'allowVariableWorkspace', 'folder', 'workDir']) {
+    for (const name of ['preset', 'permission', 'workspace', 'team_mode', 'allowVariableWorkspace', 'folder', 'workDir', 'turnTimeoutMinutes']) {
       expect(json.sources[name]).toBe('host')
     }
   })
@@ -583,7 +596,90 @@ describe('POST /worksession-create/launch-options', () => {
       folder: dir,
       workDir: '',
       allowVariableWorkspace: false,
+      turnTimeoutMinutes: 5,
     })
+  })
+
+  test('turnTimeoutMinutes：数字框字符串/数字/空串都能经 POST 写盘并回读；0/空＝关闭，非法值 400 不写盘', async () => {
+    const { path } = await tempConfig('post-turn-timeout')
+    await writeFile(path, configText(), 'utf8')
+    const { ctx, routes } = fakeCtx({ services: fullServices() })
+    installPanel(ctx)
+    const route = routeOf(routes, PANEL_ROUTE)
+    const read = () => loadLaunchConfig({ env: { [LAUNCH_OPTIONS_ENV]: path }, log: () => {} }).turnTimeoutMinutes
+
+    // UI 的数字输入 onChange 交出字符串 "10"（与 client/config-form.ts 同形）。
+    const custom = await callRoute(route, 'POST', { turnTimeoutMinutes: '10' })
+    expect(custom.status).toBe(200)
+    expect((JSON.parse(custom.text) as Snapshot).current.turnTimeoutMinutes).toBe(10)
+    expect(read()).toBe(10)
+    expect(await readFile(path, 'utf8')).toContain('"turnTimeoutMinutes": 10')
+
+    // JSON 调用方直接给 number、小数也接受。
+    const decimal = await callRoute(route, 'POST', { turnTimeoutMinutes: 2.5 })
+    expect(decimal.status).toBe(200)
+    expect(read()).toBe(2.5)
+    expect((JSON.parse(decimal.text) as Snapshot).fields.find(field => field.name === 'turnTimeoutMinutes')?.value).toBe(2.5)
+
+    // 0 → 关闭。
+    const zero = await callRoute(route, 'POST', { turnTimeoutMinutes: '0' })
+    expect(zero.status).toBe(200)
+    expect(read()).toBe(0)
+    expect((JSON.parse(zero.text) as Snapshot).current.turnTimeoutMinutes).toBe(0)
+
+    // 留空（数字框清空）→ 关闭，回显空串；再读仍是关闭。
+    const blank = await callRoute(route, 'POST', { turnTimeoutMinutes: '   ' })
+    expect(blank.status).toBe(200)
+    expect(read()).toBe('')
+    expect((JSON.parse(blank.text) as Snapshot).current.turnTimeoutMinutes).toBe('')
+
+    const before = await readFile(path, 'utf8')
+    for (const bad of [{ turnTimeoutMinutes: 'abc' }, { turnTimeoutMinutes: -1 }, { turnTimeoutMinutes: null }, { turnTimeoutMinutes: 35792 }, { turnTimeoutMinutes: true }]) {
+      const reply = await callRoute(route, 'POST', bad)
+      expect(reply.status).toBe(400)
+      expect((JSON.parse(reply.text) as { error: string }).error).toContain('turnTimeoutMinutes')
+      expect(await readFile(path, 'utf8')).toBe(before)
+    }
+  })
+
+  test('旧配置缺 turnTimeoutMinutes：GET 回显默认 5；首次保存该字段可落盘并回读（整份重排有提示）', async () => {
+    const { path } = await tempConfig('post-turn-timeout-legacy')
+    // 0.18.0 的 9 键旧配置，没有 turnTimeoutMinutes。
+    await writeFile(path, JSON.stringify({
+      model: '',
+      effort: '',
+      permission: 'danger-full-access',
+      preset: 'auto',
+      team_mode: false,
+      workspace: '',
+      folder: '',
+      workDir: '',
+      allowVariableWorkspace: false,
+    }, null, 2) + '\n', 'utf8')
+    const { ctx, routes } = fakeCtx({ services: fullServices() })
+    installPanel(ctx)
+    const route = routeOf(routes, PANEL_ROUTE)
+
+    const got = await callRoute(route, 'GET')
+    expect(got.status).toBe(200)
+    const before = JSON.parse(got.text) as Snapshot
+    expect(before.current.turnTimeoutMinutes).toBe(5)
+    expect(before.fields.find(field => field.name === 'turnTimeoutMinutes')?.value).toBe(5)
+
+    // 只改别的字段：旧文件不必补键，回读仍按默认 5 校验通过。
+    const untouched = await callRoute(route, 'POST', { team_mode: true })
+    expect(untouched.status).toBe(200)
+    expect((JSON.parse(untouched.text) as Snapshot).current.turnTimeoutMinutes).toBe(5)
+    expect(loadLaunchConfig({ env: { [LAUNCH_OPTIONS_ENV]: path }, log: () => {} }).turnTimeoutMinutes).toBe(5)
+
+    // 第一次改新字段：旧文件没有该键行 → 整份重排并明示 reordered，新值落盘可回读。
+    const changed = await callRoute(route, 'POST', { turnTimeoutMinutes: '7' })
+    expect(changed.status).toBe(200)
+    const after = JSON.parse(changed.text) as Snapshot
+    expect(after.reordered).toBe(true)
+    expect(after.current.turnTimeoutMinutes).toBe(7)
+    expect(loadLaunchConfig({ env: { [LAUNCH_OPTIONS_ENV]: path }, log: () => {} }).turnTimeoutMinutes).toBe(7)
+    expect(await readFile(path, 'utf8')).toContain('"turnTimeoutMinutes": 7')
   })
 
   test('workDir 落盘并可回读：POST 写工作会话落点目录，回读 confirm', async () => {
@@ -677,6 +773,8 @@ describe('POST /worksession-create/launch-options', () => {
       { body: { workDir: 'no-such-work-dir-9f3a' }, hint: '不是已存在的目录' },
       { body: { folder: 'C:\\definitely\\not\\a\\folder' }, hint: '不是已存在的目录' },
       { body: { model: 'not-a-model-ref' }, hint: 'provider/model' },
+      { body: { turnTimeoutMinutes: 'abc' }, hint: 'turnTimeoutMinutes' },
+      { body: { turnTimeoutMinutes: -0.1 }, hint: 'turnTimeoutMinutes' },
       { body: '{', hint: '请求体不是合法 JSON' },
       { body: '[]', hint: '请求体必须是 JSON 对象' },
     ]

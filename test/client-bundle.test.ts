@@ -225,8 +225,8 @@ function collectIds(node: unknown, out: string[]): void {
 }
 
 const launchSnapshot: PanelSnapshot = {
-  current: { model: '', effort: '', permission: 'danger-full-access', preset: 'auto', team_mode: false, allowVariableWorkspace: false, workspace: '', folder: '', workDir: '' },
-  template: { model: '', effort: '', permission: 'danger-full-access', preset: 'auto', team_mode: false, allowVariableWorkspace: false, workspace: '', folder: '', workDir: '' },
+  current: { model: '', effort: '', permission: 'danger-full-access', preset: 'auto', team_mode: false, allowVariableWorkspace: false, workspace: '', folder: '', workDir: '', turnTimeoutMinutes: 5 },
+  template: { model: '', effort: '', permission: 'danger-full-access', preset: 'auto', team_mode: false, allowVariableWorkspace: false, workspace: '', folder: '', workDir: '', turnTimeoutMinutes: 5 },
   fields: [
     { name: 'model', kind: 'text', editable: true, value: '' },
     { name: 'effort', kind: 'text', editable: true, value: '' },
@@ -237,6 +237,7 @@ const launchSnapshot: PanelSnapshot = {
     { name: 'workspace', kind: 'select', editable: true, value: '', options: [{ value: '', label: '未分组' }] },
     { name: 'folder', kind: 'text', editable: true, value: '' },
     { name: 'workDir', kind: 'text', editable: true, value: '' },
+    { name: 'turnTimeoutMinutes', kind: 'number', editable: true, value: 5, hint: '默认 5 分钟。填 0 或留空＝关闭。' },
     { name: 'title', kind: 'text', editable: false, value: '', reason: '由每单显式给定' },
   ],
   candidates: {
@@ -249,6 +250,7 @@ const launchSnapshot: PanelSnapshot = {
   sources: {
     model: 'fallback', effort: 'fallback', permission: 'fallback', preset: 'fallback',
     team_mode: 'host', allowVariableWorkspace: 'host', workspace: 'fallback', folder: 'host', workDir: 'host',
+    turnTimeoutMinutes: 'host',
   },
   failures: [],
 }
@@ -261,13 +263,50 @@ describe('注入式 stub：表单渲染与只发脏字段', () => {
   })
 
 
-  test('渲染：launch 表单 10 个字段节点（9 可改 + 只读 title）', () => {
+  test('渲染：launch 表单 11 个字段节点（10 可改 + 只读 title）', () => {
     const tree = renderLaunchTree(injectStubDeps(), launchSnapshot, {}, { failed: '', saved: false, reordered: false, saving: false, stage: () => {}, onSave: () => {} })
     const ids: string[] = []
     collectIds(tree, ids)
     const prefix = 'dsh-worksession-create-'
     const names = ids.filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length))
-    expect(names).toEqual(['model', 'effort', 'permission', 'preset', 'team_mode', 'allowVariableWorkspace', 'workspace', 'folder', 'workDir', 'title'])
+    expect(names).toEqual(['model', 'effort', 'permission', 'preset', 'team_mode', 'allowVariableWorkspace', 'workspace', 'folder', 'workDir', 'turnTimeoutMinutes', 'title'])
+  })
+
+  test('数字框：单轮超时提醒渲染为 number 输入，显示当次分钟数，清空/输入原样交给 stage（服务端归一）', () => {
+    const staged: [string, string | number | boolean][] = []
+    const ui = { failed: '', saved: false, reordered: false, saving: false, stage: (name: string, value: string | number | boolean) => { staged.push([name, value]) }, onSave: () => {} }
+    const tree = renderLaunchTree(injectStubDeps(), launchSnapshot, {}, ui) as Tree
+    const findInput = (node: unknown, id: string): Tree | undefined => {
+      if (node === null || node === undefined || typeof node !== 'object') return undefined
+      const t = node as Tree
+      if (t.props?.id === id) return t
+      for (const child of Array.isArray(t.children) ? t.children : []) {
+        if (Array.isArray(child)) {
+          for (const inner of child) {
+            const hit = findInput(inner, id)
+            if (hit !== undefined) return hit
+          }
+        } else {
+          const hit = findInput(child, id)
+          if (hit !== undefined) return hit
+        }
+      }
+      return undefined
+    }
+    const input = findInput(tree, 'dsh-worksession-create-turnTimeoutMinutes')
+    expect(input?.props.type).toBe('number')
+    expect(input?.props.min).toBe(0)
+    expect(input?.props.step).toBe('any')
+    expect(input?.props.value).toBe('5')
+    ;(input?.props.onChange as (event: { target?: { value?: string } }) => void)({ target: { value: '10' } })
+    ;(input?.props.onChange as (event: { target?: { value?: string } }) => void)({ target: { value: '' } })
+    expect(staged).toEqual([['turnTimeoutMinutes', '10'], ['turnTimeoutMinutes', '']])
+
+    // 已关闭（0 或空串）时回显对应值；draft 里留空显示空框，而不是 undefined。
+    const zeroTree = renderLaunchTree(injectStubDeps(), launchSnapshot, { turnTimeoutMinutes: 0 }, ui) as Tree
+    expect(findInput(zeroTree, 'dsh-worksession-create-turnTimeoutMinutes')?.props.value).toBe('0')
+    const blankTree = renderLaunchTree(injectStubDeps(), launchSnapshot, { turnTimeoutMinutes: '' }, ui) as Tree
+    expect(findInput(blankTree, 'dsh-worksession-create-turnTimeoutMinutes')?.props.value).toBe('')
   })
 
   test('renderSeat：summary 返回 null，detail 与缺省返回非 null；组件可执行不抛', () => {

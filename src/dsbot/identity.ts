@@ -1,10 +1,11 @@
-// 可选的 DSBot 身份解析子模块：实现核心的 `worksession-identity` 三方法。仅当本机存在 DSBot 状态文件时挂载。
+// 可选的 DSBot 身份解析子模块：实现核心的 `worksession-identity` 四方法。仅当本机存在 DSBot 状态文件时挂载。
 //
-// 逐字复刻旧核心 be42e37 的三个解析器：
+// 逐字复刻旧核心 be42e37 的三个解析器，并补一个「是否 Bot 当前会话」判定供单轮超时提醒守门：
 //   - resolveReturnTarget   ← resolveReturnTo
 //   - resolveDispatchingBot ← resolveBotOfSession
 //   - resolveReceiptTarget  ← resolveDispatcherTarget（四层降级）
-// 契约：三方法全部**永不抛**；解析不出返回 undefined / legacy 目标。
+//   - isCurrentBotSession   ← bot-state.isMainBotSession（只看 bots[*].sessionId，不含旧 segments）
+// 契约：四方法全部**永不抛**；解析不出返回 undefined / false。
 //
 // 回执记录里 Bot 身份两个键都读：
 //   - `dispatcherRef`：核心新写的**不透明字符串**（核心只写不解析，适配层把 botId 塞进去）。
@@ -13,6 +14,7 @@ import {
   botNameOf,
   currentSessionOf,
   defaultBotStatePath,
+  isMainBotSession,
   readBotState,
   resolveBotOfSession,
   type BotStateOpts,
@@ -72,6 +74,14 @@ export class IdentityResolver {
     const found = resolveBotOfSession(sessionId, this.opts)
     if (found === undefined) return undefined
     return { botId: found.botId, botName: found.botName }
+  }
+
+  /**
+   * 这个会话是不是某个 Bot 此刻的主会话（bots[*].sessionId）。
+   * 只认当前会话，不认旧 segments、工作会话或普通用户会话；状态读不出/坏掉一律 false（fail-open，不抛）。
+   */
+  isCurrentBotSession(sessionId: string): boolean {
+    return isMainBotSession(sessionId, this.opts)
   }
 
   /**
