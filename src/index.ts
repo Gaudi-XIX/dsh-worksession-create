@@ -1,5 +1,5 @@
-// 宿主半边：注册三个工具 —— create_session（派送）、read_session_transcript（按 ID 读回）、
-// list_dispatched_sessions（看派送台账与各条此刻的状态）。
+// 宿主半边：注册四个工具 —— create_session（派送）、session_message（续投）、
+// read_session_transcript（按 ID 读回）、list_dispatched_sessions（看派送台账与各条此刻的状态）。
 // inject 只声明 tools：其余平台服务走 ctx.get() 宽容路径（core.resolveServices）。
 // 理由见 docs/chief-session-create-capability-20261026.md §三.8——硬 inject 会在宿主缺服务时
 // 让整棵插件树加载失败，preflight 那句可读报错就永远不会被执行。
@@ -57,15 +57,8 @@ const CREATE_DESCRIPTION_BASE = [
 
 ].join(' ')
 
-const DISPATCH_CHECKLIST = [
-  '派会话前先自问三句：',
-  '① 要落盘还是回传？落盘就在 prompt 里写死输出路径，只回摘要+路径。',
-  '② 只有主控会话能派吗？（值不值得做／范围多大／谁收口提交——三条不全就别派，交清单给主控会话）',
-  '③ 派出去就管到底：prompt 写清终点（改完→测过→本地 commit），不许写「先别提交」。',
-].join('\n')
-
 function createDescription(presetPrompt: string): string {
-  return [CREATE_DESCRIPTION_BASE, presetPrompt, DISPATCH_CHECKLIST].join('\n')
+  return [CREATE_DESCRIPTION_BASE, presetPrompt].join('\n')
 }
 
 const MESSAGE_DESCRIPTION = [

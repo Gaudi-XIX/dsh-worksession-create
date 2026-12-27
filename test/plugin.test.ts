@@ -220,6 +220,26 @@ describe('工具文案与实现对齐（构建产物）', () => {
     expect(ret).not.toContain('Session id to receive the completion receipt (a `session-…` id)')
   })
 
+  test('create_session 工具说明只保留参数事实、能力说明与自动回执要求，不预置主控角色或派单流程', async () => {
+    const { spec } = load()
+    const desc = spec.description
+    // 真实说明仍在：参数、预设、权限、回执与终态标记。
+    expect(desc).toContain('Start a new Session in a DSH workspace or an existing working folder you name')
+    expect(desc).toContain('`preset` is normally omitted')
+    expect(desc).toContain('`permission` is also normally omitted')
+    expect(desc).toContain('Both completion receipts and abnormal-ending receipts go to that target')
+    expect(desc).toContain('[DISPATCH DONE]')
+    expect(desc).toContain('[DISPATCH BLOCKED]')
+    expect(desc).toContain('The plugin appends the mark requirement to the prompt automatically')
+    // 不再携带角色、派单门槛或交付流程指令；源码与重建产物同样干净。
+    const forbidden = /主控会话|先自问三句|派会话前|只有主控会话能派|交清单给主控|先别提交|DISPATCH_CHECKLIST|派出去就管到底|值不值得做|谁收口提交|改完→测过→本地 commit|三条不全就别派|只回摘要\+路径/
+    expect(desc).not.toMatch(forbidden)
+    const source = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8')
+    const built = await readFile(new URL('../index.js', import.meta.url), 'utf8')
+    expect(source).not.toMatch(forbidden)
+    expect(built).not.toMatch(forbidden)
+  })
+
   test('session_message 说明按 running/idle/unreported 如实分流', () => {
     const { tools } = load()
     const spec = tools.get('session_message') as Spec

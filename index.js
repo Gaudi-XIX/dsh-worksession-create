@@ -3920,15 +3920,8 @@ var CREATE_DESCRIPTION_BASE = [
   "Use it to open a work line in a project. The Session belongs to the user, not to the calling Session.",
   'When it finishes, that Session must write exactly one terminal mark in its final reply, and there are only two: [DISPATCH DONE] (the whole task is done) or [DISPATCH BLOCKED] (stopped: stuck, cannot continue, or the user must decide something). A turn that ends normally is answered only when that mark is present: with it you get a receipt, without it you get nothing, so a reply with no mark reads as "this round is over, still waiting on work I dispatched". A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) is answered differently: you get an end-of-turn receipt naming that reason, so an abnormal end never reads as "still running". Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. The plugin appends the mark requirement to the prompt automatically, so you do not need to repeat it; if your prompt already names a specific mark, the Session follows yours.'
 ].join(" ");
-var DISPATCH_CHECKLIST = [
-  "派会话前先自问三句：",
-  "① 要落盘还是回传？落盘就在 prompt 里写死输出路径，只回摘要+路径。",
-  "② 只有主控会话能派吗？（值不值得做／范围多大／谁收口提交——三条不全就别派，交清单给主控会话）",
-  "③ 派出去就管到底：prompt 写清终点（改完→测过→本地 commit），不许写「先别提交」。"
-].join(`
-`);
 function createDescription(presetPrompt) {
-  return [CREATE_DESCRIPTION_BASE, presetPrompt, DISPATCH_CHECKLIST].join(`
+  return [CREATE_DESCRIPTION_BASE, presetPrompt].join(`
 `);
 }
 var MESSAGE_DESCRIPTION = [
