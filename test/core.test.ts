@@ -755,7 +755,7 @@ describe('folder 落位', () => {
 const R1_INSTRUCTION = '[回执要求] 禁弹窗；最终回复的最后一个非空行只写标记本身：[DISPATCH DONE] 或 [DISPATCH BLOCKED]（派单提示词已指定具体标记时，以它为准）。'
 
 describe('派送时自动追加终态标记要求（R1）', () => {
-  test('A1 要求段全文逐字固定；拼接只做「原 prompt + 空行 + 分隔线 + 要求段」', () => {
+  test('A1 要求段逐字固定；拼接只做「原 prompt + 空行 + 分隔线 + 要求段」', () => {
     expect(TERMINAL_MARK_INSTRUCTION).toBe(R1_INSTRUCTION)
     const prompt = '查清这个 bug\n不要改别的文件'
     expect(withTerminalMarkInstruction(prompt)).toBe(`${prompt}\n\n---\n${R1_INSTRUCTION}`)

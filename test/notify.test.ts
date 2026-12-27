@@ -9,9 +9,12 @@ import { TEST_TIMEOUT_MS, uniqueTmpRoot } from './helpers/tmp-root'
 setDefaultTimeout(TEST_TIMEOUT_MS)
 import {
   CONCLUSION_LINE_CLIP,
+  MAX_RECEIPT_BODY_CHARS,
+  MESSAGE_CLIP,
   QUIET_WINDOW_MS,
   TERMINAL_MARKS,
   appendDispatch,
+  conclusionLine,
   createDispatchNotifier,
   installDispatchNotify,
   readLedger,
@@ -238,7 +241,7 @@ afterAll(async () => {
 })
 
 describe('完成回执：投递通道与正文', () => {
-  test('安静到点后，用 controller.prompt(queue) 把回执投给派活方：首行认单，第二段只有一行结论加指针（不再塞全文）', async () => {
+  test('安静到点后，用 controller.prompt(queue) 把回执投给派活方：首行认单，第二段带最终答复原文', async () => {
     const h = harness('delivers')
     await seed(h.ledgerPath)
     await h.notifier.onEvent({ id: 'sess-1' }, { type: 'turn/start', data: { turn: 1 } })
@@ -263,11 +266,11 @@ describe('完成回执：投递通道与正文', () => {
     expect(lines[0].startsWith('[Dispatch receipt · 投标跟进] [DISPATCH DONE] · session sess-1 · ended ')).toBe(true)
     expect(lines[0]).toContain('turn 1')
     expect(lines[0]).toContain('reason: completed')
-    // 第二段只有一行：结论取最终答复的第一个有内容的行，再接上取全文的指针。
-    // 为什么不再带全文：每次派单最多往派活人上下文里塞 2000 字符，省不下来；结论一行足够判断。
+    // 第二段直接带最终答复原文（去掉首尾空白，最多 12000 字符；超出截断并给读回指针）。
     expect(lines[0]).toContain('[Dispatch receipt · 投标跟进]')
     expect(text).toContain('改完了，结论是 A。')
     expect(text).not.toContain('先想一下')
+    expect(text).not.toMatch(/取全文|看全文|full[\s-]*text/i)
     // 复核顺序：先向宿主核目标会话是否真的空闲，再核派活方还在不在。
     // 2026-11-21 起多一次 sess-1：turn/end 记账（capture）要先取目标会话的 seq 才能算出 receiptId，
     // 所以目标会话被解析两次（记账一次、投递一次），顺序仍是「目标 → 派活方」。
@@ -277,13 +280,13 @@ describe('完成回执：投递通道与正文', () => {
     expect(typeof (await readLedger(h.ledgerPath))[0].notifiedAt).toBe('number')
   })
 
-  test('回执正文：首行是标题与终态标记；第二段只留一行结论加指针，不塞全文（省 token 是改动目的）', () => {
+  test('回执正文：首行是标题与终态标记；第二段带最终答复原文，缺省时退回标记', () => {
     const text = receiptText({ title: '投标跟进' }, 'sess-9', 1_769_000_000_000, '[NEEDS USER]', 3, 'completed')
     expect(text.startsWith('[Dispatch receipt · 投标跟进] [NEEDS USER] · session sess-9 · ended ')).toBe(true)
     expect(text).toContain('turn 3')
     expect(text).toContain('reason: completed')
     expect(text).toContain('2026-')
-    // 硬约束：第二段不许退化回「只有首行」。结论缺省（或只有空白）时退回标记本身 + 指针。
+    // 硬约束：第二段不许退化回「只有首行」。结论缺省（或只有空白）时退回标记本身。
     const blank = receiptText({ title: '投标跟进' }, 'sess-9', 0, '[DISPATCH DONE]', 1, 'completed', '   ')
     expect(blank.split('\n')).toHaveLength(2)
     expect(blank.split('\n')[1]).toBe('[DISPATCH DONE]')
@@ -292,7 +295,7 @@ describe('完成回执：投递通道与正文', () => {
     expect(bare.startsWith('[Dispatch receipt · (untitled)] [DISPATCH DONE]')).toBe(true)
     expect(bare).toContain('turn ?')
     expect(bare).not.toContain('undefined')
-    // 结论行取第一个有内容的行，并去掉行首 markdown 标记与多余空白；正文其余部分不进回执。
+    // 正文整体进回执（去掉首尾空白），不做首行提取，也不提前截断。
     const withBody = receiptText(
       { title: '投标跟进' },
       'sess-9',
@@ -305,14 +308,46 @@ describe('完成回执：投递通道与正文', () => {
     expect(withBody).toContain('# 结论：全绿\n- 明细见报告\n[DISPATCH DONE]')
   })
 
-  test('超长文本适度保护截断，首行不受影响', () => {
+  test('超长正文：只保留前 12000 字符，截断提示说明总长，并只承诺读回原文与单条 2000 字符上限', () => {
     const long = `${'情况说明。'.repeat(3000)}\n[DISPATCH DONE]`
-    expect(long.length).toBeGreaterThan(12000)
+    expect(long.length).toBeGreaterThan(MAX_RECEIPT_BODY_CHARS)
+    expect(MAX_RECEIPT_BODY_CHARS).toBe(12000)
     const text = receiptText({ title: '投标跟进' }, 'sess-9', 1_769_000_000_000, '[DISPATCH DONE]', 2, 'completed', long)
     const parts = text.split('\n')
     expect(parts[0]).toContain('[DISPATCH DONE]')
-    expect(text).toContain('...(truncated')
+    // 行为与上限不变：正文只取前 12000 字符，第 12001 个字符不进回执；首行不参与截断。
+    expect(text).toContain(long.slice(0, MAX_RECEIPT_BODY_CHARS))
+    expect(text).not.toContain(long.slice(0, MAX_RECEIPT_BODY_CHARS + 1))
+    expect(MESSAGE_CLIP).toBe(2000)
+    expect(text).toContain(`...(truncated, ${long.length} chars total; call read_session_transcript to read back this Session's messages: each message shows at most its first ${MESSAGE_CLIP} characters and its total length)`)
+    expect(text).toMatch(/read back this Session's messages/)
+    // 不许再承诺取回超长消息的完整内容：不出现取全文 / full text / 全文。
+    expect(text).not.toMatch(/取全文|看全文|full[\s-]*text|全文/i)
     expect(text).not.toContain('conclusion cut')
+  })
+
+  test('conclusionLine（正常收尾短结论指针）：末尾只承诺读回原文，明说单条最多显示前 2000 字符并标出总长度', () => {
+    const text = conclusionLine('# 结论：全绿\n- 明细见报告\n[DISPATCH DONE]', 'sess-9', '[DISPATCH DONE]')
+    expect(text).toBe(`结论：全绿 · session sess-9 · read_session_transcript 读回原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）`)
+    expect(text).toContain('单条最多显示前 2000 字符并标出总长度')
+    expect(text).not.toMatch(/取全文|看全文|full[\s-]*text|全文/i)
+    // 取不到结论行时退回标记本身；指针同样只承诺读回原文 + 明说单条上限。
+    const blank = conclusionLine('   ', 'sess-9', '[DISPATCH DONE]')
+    expect(blank).toBe(`[DISPATCH DONE] · session sess-9 · read_session_transcript 读回原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）`)
+    expect(blank).not.toMatch(/取全文|看全文|full[\s-]*text|全文/i)
+  })
+
+  test('异常结局两种 nextSteps（blocked 与非 blocked）：都只说读回原文与单条 2000 字符上限，不承诺取全文/full text', () => {
+    const blocked = receiptText({ title: '投标跟进' }, 'sess-9', 0, '[DISPATCH ENDED: blocked]', 1, 'blocked', undefined, 'blocked')
+    const aborted = receiptText({ title: '投标跟进' }, 'sess-9', 0, '[DISPATCH ENDED: aborted]', 1, 'aborted', undefined, 'aborted')
+    const pointer = `可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`
+    expect(blocked).toContain('这条会话停在等审批或答问')
+    expect(blocked).toContain(pointer)
+    expect(aborted).toContain('结局已终：这条会话不会自己继续')
+    expect(aborted).toContain(pointer)
+    for (const text of [blocked, aborted]) {
+      expect(text).not.toMatch(/取全文|看全文|full[\s-]*text|全文/i)
+    }
   })
 })
 
@@ -368,6 +403,10 @@ describe('结局回执：宿主直报的 reason 就是结论，不读正文、�
       expect(lines[0]).toContain(`reason: ${kind}`)
       expect(text).toContain('This dispatch did not finish:')
       expect(text).toContain('No terminal mark was written for it, so nothing here counts as done.')
+      // 两类 nextSteps 都只承诺读回原文并明说单条 2000 字符上限，不承诺拿回超长消息的完整内容。
+      expect(text).toContain(`read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`)
+      expect(text).toContain(kind === 'blocked' ? '这条会话停在等审批或答问' : '结局已终：这条会话不会自己继续')
+      expect(text).not.toMatch(/取全文|看全文|full[\s-]*text|全文/i)
     })
   }
 
@@ -389,6 +428,8 @@ describe('结局回执：宿主直报的 reason 就是结论，不读正文、�
     const text = textOf(h.prompts[0])
     expect(text).toContain('the turn parked waiting on an approval or an answer')
     expect(text).toContain('这条会话停在等审批或答问')
+    expect(text).toContain(`可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`)
+    expect(text).not.toMatch(/取全文|看全文|full[\s-]*text|全文/i)
   })
 
   test('正常收尾（completed）照旧进静默窗口', async () => {

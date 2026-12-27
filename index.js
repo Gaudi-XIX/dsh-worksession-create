@@ -1930,7 +1930,7 @@ function receiptText(record, sessionId, endTime, mark, turn, reason, conclusion,
     const why = ENDING_SENTENCES[kind] ?? `the host ended the turn with reason "${kind}", which this plugin does not recognize (treated as an abnormal end)`;
     const partialLine = firstContentLine(conclusion);
     const partial = partialLine === "" || terminalMarkOf(partialLine) !== undefined ? "" : `last output (may be partial): ${clipConclusionLine(partialLine)}`;
-    const nextSteps = kind === "blocked" ? "这条会话停在等审批或答问：批下来宿主可能自己接着跑，别急着重派；read_session_transcript 取全文。" : "结局已终：这条会话不会自己继续——要续跑用 session_message 续投这个会话，或重新派一次；read_session_transcript 取全文。";
+    const nextSteps = kind === "blocked" ? `这条会话停在等审批或答问：批下来宿主可能自己接着跑，别急着重派；可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。` : `结局已终：这条会话不会自己继续——要续跑用 session_message 续投这个会话，或重新派一次；可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`;
     return [
       head,
       `This dispatch did not finish: ${why}. No terminal mark was written for it, so nothing here counts as done.`,
@@ -1947,7 +1947,7 @@ ${mark}`;
   if (body.length > MAX_RECEIPT_BODY_CHARS) {
     return `${head}
 ${body.slice(0, MAX_RECEIPT_BODY_CHARS)}
-...(truncated, ${body.length} chars total; call read_session_transcript for full text)`;
+...(truncated, ${body.length} chars total; call read_session_transcript to read back this Session's messages: each message shows at most its first ${MESSAGE_CLIP} characters and its total length)`;
   }
   return `${head}
 ${body}`;

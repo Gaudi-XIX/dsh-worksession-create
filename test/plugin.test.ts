@@ -2,7 +2,7 @@
 // 跑之前先 `bun run build`。宿主 SDK 由 tsconfig paths 指到 test/stubs/dsh-tools.ts。
 // 台账落点被指到 .tmp 下：本测试**不许**碰用户真实的 $DSH_HOME/worksession-create（见 beforeAll）。
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TEST_TIMEOUT_MS, uniqueTmpRoot } from './helpers/tmp-root'
 
@@ -226,6 +226,20 @@ describe('工具文案与实现对齐（构建产物）', () => {
     expect(spec.description).toContain('The result states the delivery mode actually used and the state the harness reported (running, idle, or unreported); only a running Session is reported as steered.')
     expect(spec.parameters.message.description).toContain('queued back into the same Session for its next turn (mode "queue")')
     expect(spec.parameters.message.description).toContain('If the harness does not report the state, the message is sent with "steer" and the result says the state is unknown.')
+  })
+
+  test('README 与构建产物：读回/回执不再承诺取全文/full text，明说读回原文与单条最多显示前 2000 字符及总长度', async () => {
+    const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8')
+    // README 两处读回承诺都改成真实能做到的说明。
+    expect(readme).toContain('单条消息最多显示前 2000 字符；超出时截断，并在末尾标出该条的总长度。')
+    expect(readme).toContain('最多 12000 字符；超出会截断，并提示用 `read_session_transcript` 读回该会话的原文——读回时单条消息最多显示前 2000 字符，并在末尾标出该条总长度；超出部分不会显示。')
+    expect(readme).not.toMatch(/取全文|看全文|全文|full[\s-]*text|full transcript/i)
+
+    // 构建产物：旧的取全文 / full text 承诺已不在；新指针保留 2000 / 12000 的真实上限。
+    const built = await readFile(new URL('../index.js', import.meta.url), 'utf8')
+    expect(built).not.toMatch(/取全文|看全文|全文|for full text|full[\s-]*text|full transcript/i)
+    expect(built).toContain("call read_session_transcript to read back this Session's messages: each message shows at most its first ${MESSAGE_CLIP} characters and its total length")
+    expect(built).toContain('可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。')
   })
 })
 

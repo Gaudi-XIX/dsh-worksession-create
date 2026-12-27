@@ -1,5 +1,5 @@
 // 核心逻辑：与宿主 ctx 解耦，用假 ctx 可直接单测（test/core.test.ts / test/read.test.ts）。
-// 两条贯穿全文件的判断（2026-10-26 用户定，口径原文见本仓 README 与 CHANGELOG）：
+// 两条贯穿整个文件的判断（2026-10-26 用户定，口径原文见本仓 README 与 CHANGELOG）：
 //   ① 位置不成立 → 不建会话、显式报错（fail-closed），不做静默换位回落。
 //   ② 派送时把会话 ID 写进台账；事后用同一个 ID 读回该会话的转写（用户 2026-10-26 要求）。
 import { randomUUID } from 'node:crypto'
@@ -66,9 +66,9 @@ export const SESSION_OPTION_TIMEOUT_MS = 10_000
 export const MESSAGE_TIMEOUT_MS = 10_000
 // 单条消息在工具输出里的上限：够看清结论，又不至于把一整篇文档灌进上下文。
 export const MESSAGE_CLIP = 2_000
-// 回执第二段那行结论的上限（字符）。2026-11-06 用户定的口径：回执改「传指针」——第二段只带
-// 一行结论，全文让派活人用 read_session_transcript 自取。200 是「够看清结论、又不往派活人
-// 上下文里塞整篇」的折中；它不是从 MESSAGE_CLIP 推出来的，二者不再同源。
+// 短结论首行的裁剪上限（字符），供 conclusionLine 这类只取首行的辅助输出用。读回工具单条展示上限是
+// MESSAGE_CLIP（2000 字符，超出截断并标出总长度），所以任何读回指针都只承诺「读回原文」，不承诺
+// 能拿到超长消息的完整内容。200 与 MESSAGE_CLIP 不同源，二者不互相推导。
 export const CONCLUSION_LINE_CLIP = 200
 // 一次最多取多少条消息（宿主 page 的 maxMessages）。
 export const MESSAGES_MAX = 200
@@ -81,7 +81,7 @@ export const MESSAGES_DEFAULT = 40
 export const TERMINAL_MARK_INSTRUCTION = '[回执要求] 禁弹窗；最终回复的最后一个非空行只写标记本身：[DISPATCH DONE] 或 [DISPATCH BLOCKED]（派单提示词已指定具体标记时，以它为准）。'
 
 /**
- * 把要求段追加到 prompt 末尾：prompt 逐字不变作前缀，空一行加分隔线，要求段在全文最末。
+ * 把要求段追加到 prompt 末尾：prompt 逐字不变作前缀，空一行加分隔线，要求段在整段文本最末。
  * 纯函数，供 createSessionIn 的投递点与单测共用；台账 promptHead 仍取原 prompt。
  */
 export function withTerminalMarkInstruction(prompt: string): string {
@@ -2305,11 +2305,12 @@ export function dispatcherSessionOf(exec: unknown): string | undefined {
 }
 
 /**
- * 回执正文。**首行**是标题 + 终态标记，派活人一眼认出这是哪一单、要不要理；**第二段**只有
- * 一行结论 + 一个指针：结论取自被派会话最终答复里第一个有内容的行（最多
- * `CONCLUSION_LINE_CLIP` 字符），全文由派活人沿指针用 `read_session_transcript` 自取。
- * 第二段不会退化成空——取不到结论行时至少给出标记本身，派活人永远看得到这一单的结果。
- * 首行永远原样输出、不参与截断：终态标记就在首行，所以任何截断都切不掉它。
+ * 回执正文。**首行**是标题 + 终态标记，派活人一眼认出这是哪一单、要不要理。完成回执的第二段起
+ * 直接带被派会话最终答复的原文，最多 `MAX_RECEIPT_BODY_CHARS` 字符；超出截断，并提示用
+ * `read_session_transcript` 读回该会话的原文——读回时单条消息最多显示前 `MESSAGE_CLIP` 字符并
+ * 标出总长度，拿不到超长消息的完整内容。异常结局回执另走分支：不要求终态标记，按需附一行
+ * `last output (may be partial)`；正文为空时只给首行加标记。首行永远原样输出、不参与截断：
+ * 终态标记就在首行，所以任何截断都切不掉它。
  */
 export const MAX_RECEIPT_BODY_CHARS = 12000
 
@@ -2350,8 +2351,8 @@ export function receiptText(record: { title?: unknown }, sessionId: string, endT
     // 半成品那一行只在「它本身不是终态标记」时才带：防止把别人写的 [DISPATCH DONE] 误读成这次做完了。
     const partial = partialLine === '' || terminalMarkOf(partialLine) !== undefined ? '' : `last output (may be partial): ${clipConclusionLine(partialLine)}`
     const nextSteps = kind === 'blocked'
-      ? '这条会话停在等审批或答问：批下来宿主可能自己接着跑，别急着重派；read_session_transcript 取全文。'
-      : '结局已终：这条会话不会自己继续——要续跑用 session_message 续投这个会话，或重新派一次；read_session_transcript 取全文。'
+      ? `这条会话停在等审批或答问：批下来宿主可能自己接着跑，别急着重派；可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`
+      : `结局已终：这条会话不会自己继续——要续跑用 session_message 续投这个会话，或重新派一次；可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`
     return [
       head,
       `This dispatch did not finish: ${why}. No terminal mark was written for it, so nothing here counts as done.`,
@@ -2364,15 +2365,19 @@ export function receiptText(record: { title?: unknown }, sessionId: string, endT
     return `${head}\n${mark}`
   }
   if (body.length > MAX_RECEIPT_BODY_CHARS) {
-    return `${head}\n${body.slice(0, MAX_RECEIPT_BODY_CHARS)}\n...(truncated, ${body.length} chars total; call read_session_transcript for full text)`
+    return `${head}\n${body.slice(0, MAX_RECEIPT_BODY_CHARS)}\n...(truncated, ${body.length} chars total; call read_session_transcript to read back this Session's messages: each message shows at most its first ${MESSAGE_CLIP} characters and its total length)`
   }
   return `${head}\n${body}`
 }
 
-function conclusionLine(conclusion: string | undefined, sessionId: string, mark: string): string {
+/**
+ * 只取最终答复首行的短结论 + 读回指针。读回工具单条最多显示前 MESSAGE_CLIP（2000）字符并标出总长度，
+ * 所以这里只承诺「读回原文」，不承诺能拿到超长消息的完整内容。
+ */
+export function conclusionLine(conclusion: string | undefined, sessionId: string, mark: string): string {
   const line = firstContentLine(conclusion)
   const text = line === '' ? mark : clipConclusionLine(line)
-  return `${text} · session ${sessionId} · read_session_transcript 取全文`
+  return `${text} · session ${sessionId} · read_session_transcript 读回原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）`
 }
 
 /** 取第一个有内容的行：跳过空行与纯代码围栏，去掉行首 markdown 标记（`#`、`-`、`>`、`|` 等）与空白。 */
@@ -2669,8 +2674,9 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
     // 的**末尾**写了终态标记才算（判定见 terminalMarkOf：只看最后一个非空行）。判定输入是该会话
     // **最后一条** assistant 文本（不是整篇转写，且不过 clipText）；读不到或末尾没有标记一律不投：
     // 宁可漏一条，也不投一条假回执。
-    // 同一段文本接着当回执的结论来源（见 receiptText 与 conclusionLine）：回执只带「哪一单」+
-    // 一行结论 + 指针，全文不塞进派活人的上下文，由它按指针自取。
+    // 同一段文本接着当回执正文/半成品输出来源（见 receiptText）：完成回执把最终答复原文带进回执
+    // （最多 MAX_RECEIPT_BODY_CHARS 字符，超出截断并提示用 read_session_transcript 读回原文）；
+    // 异常结局回执只取首行作可能不完整的输出；读回工具单条最多显示前 MESSAGE_CLIP 字符并标总长度。
     const lastText = await lastAssistantText(controller, sessionId, resolved?.agent?.session?.seq)
     let mark: string
     let conclusion: string | undefined
