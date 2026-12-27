@@ -1,3 +1,35 @@
+# 0.20.0 — 2026-12-28
+
+按已过独立只读审查 r2【通过】的方案正本（`D:\DSBOT\docs\20261228-work-session-return-protocol-plan.md` §二、§二.1–§二.2、§五.1）落地「工作会话零标记、正常收尾自动回交」。本版只改本仓代码、测试、文档与构建产物；未动规则层、配套技能引用、能力库 state.json，未重启宿主，未 push/publish。
+
+## 回执：取消正常收尾的终态标记门
+
+- **派送不再追加任何要求段。** `create_session` 的 `prompt` 逐字原样投出；删除 `TERMINAL_MARK_INSTRUCTION`、`withTerminalMarkInstruction`、`TERMINAL_MARKS`、`terminalMarkOf`。工具描述与帮助不再要求任何终态标记，README/PRODUCT/package.json description/ABOUT.txt 同批改为无标记自动回交口径。
+- **正常 completed 自动回交。** 仍要过既有门：安静满 120 秒、宿主复核 `idle`、它派出的子会话无 busy、已读免推（`lastReadSeq >= 终态 headSeq`）、台账归属、派单方目标解析、幂等、落盘与退避重试。满足后首行格式改为 `[Dispatch receipt · <title>] · session <sessionId> · ended <时间> (turn N, reason: completed)`，不带模型写的状态标记；正文就是该轮最后一条 assistant 原文（最多 12000 字符，超出截断并附读回指引），插件不解析也不去除正文里的旧标记，旧会话写的 `[DISPATCH DONE]`/`[DISPATCH BLOCKED]`/`[NEEDS USER]` 原样送达，不作为动作依据。
+- **读不到或读空正文仍投仅说明回执。** `capture` 不再把正常收尾记成 `abandoned (no-mark)` 或 `abandoned (unreadable)`，一律落 `pending`；可读时 `headSeq` 与 receiptId 用末条 assistant 的 `seq`，读不到/为空时沿用 `captureEnding` 先例以 `endTime` 作 `headSeq` 与去重键。`deliver` 读不到正文时投一条含会话 id 的机械说明（正常结束但正文不可读或为空），暂读不到按既有退避再试，投成或重试耗尽等明确收口时结清。
+- **异常结局回执保留。** `aborted`/`interrupted`/`error`/`blocked`/`max-tokens`/缺失或未知 reason 仍当场记结局账并投 `[DISPATCH ENDED: <kind>]`，不等静默、不等标记；读不到正文不丢结局，能读到半成品时旧标记也只当正文原样带出。异常首行说明改为 `This dispatch did not finish: ...`（删掉旧的「没有写标记就不算做」句）。
+
+## 时序硬约束：新一轮作废旧待投回执
+
+- `turn/start` 同步清内存静默定时器与该会话旧 `pending` receipt 账（标 `abandoned (superseded)`），不新增持久字段或定时器。
+- `deliver` 与 `reconcile` 投递前用账上 `turn`、`endTime` 对照宿主事件页：出现更晚的 `turn/start`/`turn/end`（更新轮在跑或已另记结束轮）时旧账关闭不投；盘上同会话已有更晚 `endTime` 的待投账时旧账也关闭；已收口（delivered/abandoned）的账不会因旧定时器被强行触发而重投。
+- 正常 `capture` 遇到同一 receiptId 的旧账已收口（如上一轮在 turn/start 被标 superseded、新一轮末尾消息序号未变）时，丢掉已收口的同 id 旧条目再写新一轮 `pending`，不会把新一轮欠账误并入旧账。
+
+## 台账（outbox）旧记录兼容
+
+- `ReceiptEntry.mark` 改为可选，新回执不写 `mark`；旧盘上带 `mark`／`no-mark`／`unreadable`／`not-completed` 的记录照常读取、不损坏、不需手改账；新代码不据旧标记改变动作。`no-mark`、`unreadable`、`not-completed` 保留在类型与旧账中，只用于读历史，不再新增。
+
+## 保持不变
+
+- 台账归属、派单方目标解析（含 DSBot 身份行/`return_to`）、幂等与去重、静默 120 秒、`idle` 复核、无 busy 子会话、已读免推、回执落盘与退避重试（30→60→120→300→600 秒，之后每 600 秒；单条最多 40 次）、`turnTimeoutMinutes` 超时提醒、防呆、四工具参数与 UI 配置快照均不动。
+
+## 测试与实测读数
+
+- `bun test`：**492 pass / 0 fail / 2360 expect() calls / 21 files**（bun 1.3.13），`.tmp` 零残留。相对 0.19.0 的 502 例：删去只测旧标记门的用例，改写并新增 §5.1 必测（无标记普通正文原样回交、旧标记原文送达不作依据、读不到/为空落 pending 仅说明回执并可重试结清、运行中无 turn/end 不投、静默期内开新一轮旧账 superseded+清定时器、开新一轮后立即重启 reconcile 不补发旧轮、deliver/reconcile 事件页核对关闭旧账、异常各 reason 不等静默不等标记、已读免推/派单方消失/子会话忙/重启恢复/同一轮不重投等既有覆盖保留）；`turnTimeoutMinutes`、防呆、四工具参数与 UI 配置快照测试全部保持通过。
+- `bun run build`（bun 1.3.13）：重建 `index.js` **206,602 字节**（sha256 `2609f8b56f7f2dbf4f733361dddf72da36f088ca27ab5ace6b63cb93988b2b09`）、`dist/dsbot.js` **7,196 字节**（sha256 `4303618a5ab933093d1f948a062f881135b7ddbe511b878aebf3302e6fa3bd94`，入口未变故哈希同 0.19.0）。
+- `bun run build:client`：重建 `dist/client.js` **14,681 字节**（sha256 `31e706d19b4a3e97d1e9434d08b7018bf1f946df58ab97f529d9617629ac65e8`，客户端未改故与 0.19.0 相同）。
+- 未验证项：未在真实宿主里重启/热重载或做端到端真实会话触发（本轮禁止重启宿主；当前宿主仍运行 0.19.0 旧插件）。证据为假宿主/构建产物自动化测试与源码、构建哈希核对；生效需用户按既定链路重载插件或重启宿主后观察。
+
 # 0.19.0 — 2026-12-27
 
 在 0.18.0 的四个会话工具、回执、启动自检与防呆之上，新增「派单对话单轮运行超时提醒」：DSBot 里 Bot 自己的当前会话一轮连续运行超过阈值时，只通过宿主会话通道以 `steer` 插一句提醒，提醒停手、把执行类长活交给工作对话；不自动停、不取消、不改权限、不打断工具调用、不额外调用模型。阈值默认 5 分钟，加进现有插件设置表单与 `launch-options.json`；只盯 Bot 自己的当前会话，不盯工作会话、工作会话的子代理与普通用户会话。旧配置缺新字段按默认 5 读；`0` 或留空关闭。全部改动仍在同一仓，未 push、未打 tag、未 publish，未重启宿主。

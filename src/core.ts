@@ -20,7 +20,6 @@ import {
   readOutbox,
   receiptIdOf,
   retryDelayOf,
-  type ReceiptAbandonReason,
   type ReceiptClosePatch,
   type ReceiptEntry,
 } from './outbox'
@@ -79,19 +78,6 @@ export const CONCLUSION_LINE_CLIP = 200
 export const MESSAGES_MAX = 200
 export const MESSAGES_DEFAULT = 40
 
-/**
- * 派送时随 prompt 投给新会话的「终态标记要求」段；门四判定口径见 terminalMarkOf，
- * 成因见 CHANGELOG 0.10.1（2026-11-11）条。
- */
-export const TERMINAL_MARK_INSTRUCTION = '[回执要求] 禁弹窗；最终回复的最后一个非空行只写标记本身：[DISPATCH DONE] 或 [DISPATCH BLOCKED]（派单提示词已指定具体标记时，以它为准）。'
-
-/**
- * 把要求段追加到 prompt 末尾：prompt 逐字不变作前缀，空一行加分隔线，要求段在整段文本最末。
- * 纯函数，供 createSessionIn 的投递点与单测共用；台账 promptHead 仍取原 prompt。
- */
-export function withTerminalMarkInstruction(prompt: string): string {
-  return `${prompt}\n\n---\n${TERMINAL_MARK_INSTRUCTION}`
-}
 
 export type ResolvedAgent = {
   agent?: {
@@ -1202,7 +1188,7 @@ export async function createSessionIn(
         requestId: randomUUID(),
         sessionId,
         mode: 'queue', // 新会话还没跑起来：steer 只往「正在跑的轮」里插，起不动这一轮，必须用 queue
-        content: [{ type: 'text', text: withTerminalMarkInstruction(prompt) }],
+        content: [{ type: 'text', text: prompt }],
       },
       // opts.signal 优先：调用方自带取消信号时用它（也让它可被单测 —— bun 1.3.13 的
       // AbortSignal.timeout 在没有其它待办定时器时不触发，只有它一个 pending 时会永久挂住）。
@@ -1992,9 +1978,9 @@ export async function messageSessionIn(
   }
 
   // running 还是「这一轮在跑」，补话用 steer 插进当前回合。
-  // idle 表示宿主报这一轮停下了。不管末条有没有终态标记、台账里在不在途，
+  // idle 表示宿主报这一轮停下了。不管台账里在不在途，
   // 一律用 queue 把调用方原话排回这条会话接着做，不另开会话、不重放整段历史。
-  // 终态标记只决定这一轮要不要向派活方发回执，不决定会话能不能继续；
+  // 回执机制只决定这一轮要不要向派活方报告，不决定会话能不能继续；
   // 这里只看宿主状态，不替调用方判断这条消息的语义。
   const hostStatus = resolved.agent?.status
   const targetState: MessageResult['targetState'] = hostStatus === 'running'
@@ -2110,9 +2096,8 @@ export function stamp(time: number): string {
 //   那些活还没停下来** ⇒ 它是在等它们，不是做完了 ⇒ 不投（`firstBusyChild`）。
 // ③其余阶段收工（自己没派人、也没出错，就是这一轮干完了停下）与「整单完成」不可区分，
 //   仍由派活方按纪律决定要不要理它——插件不替它猜。
-// ④「这一单到底算不算做完」的判定权交给派活方：被派会话在自己**最终答复**里写一个终态标记
-//   （`TERMINAL_MARKS` 三个，逐字）。门四只读该会话最后一条 assistant 文本，没有标记一律不投
-//   —— 无标记＝「中间收工、还在等自己派的活」，宁可漏一条，也不投一条假回执。
+// ④0.20.0 起取消终态标记门：正常收尾且满足上面三门后，把该会话最后一条 assistant 正文原样回交，
+//   正文算不算做完由派活方读内容判断；读不到正文也投一条带会话 id 的机械说明，不静默扣住。
 // ---------------------------------------------------------------------------
 
 /** 静默窗口：一轮结束后等这么久仍没有新的一轮，才认定「安静下来了」。 */
@@ -2127,51 +2112,11 @@ export const QUIET_WINDOW_MS = 120_000
 export const COMPLETED_REASON = 'completed'
 /** 投一条回执是一次宿主调用；10 秒是上限而不是预期耗时。 */
 export const NOTIFY_TIMEOUT_MS = 10_000
-/**
- * 派活方可以写在最终答复里的终态标记，逐字、大小写敏感。
- * 全角方括号、错拼一律不算标记 ⇒ 走「不投」分支（宁可漏一条，也不投一条假回执）。
- */
-export const TERMINAL_MARKS = ['[DISPATCH DONE]', '[NEEDS USER]', '[DISPATCH BLOCKED]'] as const
-/** 门四读末条 assistant 文本时向宿主要多少条事件：尾巴上几条足够，不要整篇转写。 */
+/** 读末条 assistant 文本时向宿主要多少条事件：尾巴上几条足够，不要整篇转写。 */
 const LAST_MESSAGE_PAGE = 8
 
-/** 终态标记行允许的**行尾**标点：标记之后只允许空白与这些标点，出现别的文字就不算。 */
-const TERMINAL_TRAILING_PUNCT = '.。!！?？,，;；:：'
-
 /**
- * 这段文本**末尾**的终态标记：只认正文末尾，不做全篇子串扫描。
- *
- * 判据（逐条照做，别放宽）：
- *   1. 按行切（`\r?\n`），从后往前找**最后一个非空行**（每行先 trim）；没有非空行 ⇒ `undefined`。
- *   2. 这一行必须以某个标记开头，且标记之后的剩余部分（trim 后）要么为空、要么只由行尾标点
- *      `.。!！?？,，;；:：` 组成，才算命中。
- *   3. 一行同时命中多个标记时按 `TERMINAL_MARKS` 的声明序取先声明者。
- *   4. 其余一律不算：标记出现在正文中间、只是被引文提到、标记前面还有别的文字、标记后面还跟着
- *      别的文字，都不算。实测样本 `session-126369fb-7b6e-47f5-a75b-fa607bc16578` 的末条正文只是
- *      引用了一句「末行恰一个 [DISPATCH DONE]」，旧的全篇子串扫描据此误判成已结束——这一条就是修它。
- * 纯函数；判定输入是该会话最后一条 assistant/message 的 text 块拼接串，不看整篇转写。
- */
-export function terminalMarkOf(text: string): string | undefined {
-  const lines = text.split(/\r?\n/)
-  let last = ''
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index].trim()
-    if (line !== '') {
-      last = line
-      break
-    }
-  }
-  if (last === '') return undefined
-  for (const mark of TERMINAL_MARKS) {
-    if (!last.startsWith(mark)) continue
-    const rest = last.slice(mark.length).trim()
-    if (rest === '' || [...rest].every(char => TERMINAL_TRAILING_PUNCT.includes(char))) return mark
-  }
-  return undefined
-}
-
-/**
- * 门四要的那一段：该会话**最后一条** `assistant/message` 的 text 块拼接串。
+ * 回执正文要的那一段：该会话**最后一条** `assistant/message` 的 text 块拼接串。
  * 直接读 `controller.page` 的原始事件、**不走 renderTranscript** —— 后者过 clipText（:912-915），
  * 会按 MESSAGE_CLIP 截尾，长答复末尾的标记会被截掉（本设计的头号陷阱）。
  * 读不到就返回原因，由 deliver 出声并不投（宁可漏一条，也不投一条假回执）。
@@ -2310,12 +2255,13 @@ export function dispatcherSessionOf(exec: unknown): string | undefined {
 }
 
 /**
- * 回执正文。**首行**是标题 + 终态标记，派活人一眼认出这是哪一单、要不要理。完成回执的第二段起
+ * 回执正文。**首行**是标题 + 会话 id + 结束时刻，派活人一眼认出这是哪一单；异常结局回执在标题后
+ * 带宿主直报的 `[DISPATCH ENDED: <kind>]`，正常回执不带模型写的状态标记。完成回执的第二段起
  * 直接带被派会话最终答复的原文，最多 `MAX_RECEIPT_BODY_CHARS` 字符；超出截断，并提示用
  * `read_session_transcript` 读回该会话的原文——读回时单条消息最多显示前 `MESSAGE_CLIP` 字符并
- * 标出总长度，拿不到超长消息的完整内容。异常结局回执另走分支：不要求终态标记，按需附一行
- * `last output (may be partial)`；正文为空时只给首行加标记。首行永远原样输出、不参与截断：
- * 终态标记就在首行，所以任何截断都切不掉它。
+ * 标出总长度，拿不到超长消息的完整内容。读不到正文或正文为空时，发一条带会话 id 的机械说明，
+ * 不静默扣住。异常结局回执另走分支，按需附一行 `last output (may be partial)`。首行永远原样输出、
+ * 不参与截断。
  */
 export const MAX_RECEIPT_BODY_CHARS = 12000
 
@@ -2329,7 +2275,7 @@ export function clipEndingKind(kind: string): string {
   return trimmed.length <= 40 ? trimmed : trimmed.slice(0, 40)
 }
 
-/** 结局回执的首行标签：与 TERMINAL_MARKS 分开，免得与 [DISPATCH BLOCKED] 混淆。 */
+/** 结局回执的首行标签：由宿主 reason 生成的事实标签，不是模型手写的状态标记。 */
 export function endingMarkOf(ending: string): string {
   return `[DISPATCH ENDED: ${clipEndingKind(ending)}]`
 }
@@ -2345,29 +2291,28 @@ const ENDING_SENTENCES: Record<string, string> = {
 }
 
 
-export function receiptText(record: { title?: unknown }, sessionId: string, endTime: number, mark: string, turn?: number, reason?: string, conclusion?: string, ending?: string): string {
+export function receiptText(record: { title?: unknown }, sessionId: string, endTime: number, mark = '', turn?: number, reason?: string, conclusion?: string, ending?: string): string {
   const title = typeof record?.title === 'string' && record.title !== '' ? record.title : '(untitled)'
   const last = `turn ${turn === undefined ? '?' : turn}${reason === undefined ? '' : `, reason: ${reason}`}`
-  const head = `[Dispatch receipt · ${title}] ${mark} · session ${sessionId} · ended ${stamp(endTime)} (${last})`
+  const head = `[Dispatch receipt · ${title}]${mark === '' ? '' : ` ${mark}`} · session ${sessionId} · ended ${stamp(endTime)} (${last})`
   if (ending !== undefined) {
     const kind = clipEndingKind(ending)
     const why = ENDING_SENTENCES[kind] ?? `the host ended the turn with reason "${kind}", which this plugin does not recognize (treated as an abnormal end)`
     const partialLine = firstContentLine(conclusion)
-    // 半成品那一行只在「它本身不是终态标记」时才带：防止把别人写的 [DISPATCH DONE] 误读成这次做完了。
-    const partial = partialLine === '' || terminalMarkOf(partialLine) !== undefined ? '' : `last output (may be partial): ${clipConclusionLine(partialLine)}`
+    const partial = partialLine === '' ? '' : `last output (may be partial): ${clipConclusionLine(partialLine)}`
     const nextSteps = kind === 'blocked'
       ? `这条会话停在等审批或答问：批下来宿主可能自己接着跑，别急着重派；可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`
       : `结局已终：这条会话不会自己继续——要续跑用 session_message 续投这个会话，或重新派一次；可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`
     return [
       head,
-      `This dispatch did not finish: ${why}. No terminal mark was written for it, so nothing here counts as done.`,
+      `This dispatch did not finish: ${why}.`,
       partial,
       nextSteps,
     ].filter(line => line !== '').join('\n')
   }
   const body = (conclusion ?? '').trim()
   if (body === '') {
-    return `${head}\n${mark}`
+    return `${head}\nThis dispatch ended normally, but its last assistant reply could not be read or was empty (session ${sessionId}); use read_session_transcript to check it.`
   }
   if (body.length > MAX_RECEIPT_BODY_CHARS) {
     return `${head}\n${body.slice(0, MAX_RECEIPT_BODY_CHARS)}\n...(truncated, ${body.length} chars total; call read_session_transcript to read back this Session's messages: each message shows at most its first ${MESSAGE_CLIP} characters and its total length)`
@@ -2379,9 +2324,9 @@ export function receiptText(record: { title?: unknown }, sessionId: string, endT
  * 只取最终答复首行的短结论 + 读回指针。读回工具单条最多显示前 MESSAGE_CLIP（2000）字符并标出总长度，
  * 所以这里只承诺「读回原文」，不承诺能拿到超长消息的完整内容。
  */
-export function conclusionLine(conclusion: string | undefined, sessionId: string, mark: string): string {
+export function conclusionLine(conclusion: string | undefined, sessionId: string, mark = ''): string {
   const line = firstContentLine(conclusion)
-  const text = line === '' ? mark : clipConclusionLine(line)
+  const text = line === '' ? (mark === '' ? '(no final reply)' : mark) : clipConclusionLine(line)
   return `${text} · session ${sessionId} · read_session_transcript 读回原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）`
 }
 
@@ -2562,6 +2507,54 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
     return lookup.found ? lookup.record : undefined
   }
 
+  /**
+   * 时序硬约束（0.20.0）：投递前用账上 turn / headSeq 对照宿主当前会话事件页与状态。
+   * 只要事件页里已经出现比账上更晚的 turn/start 或 turn/end（新一轮在跑，或它结束后已另记终态），
+   * 旧账一律关闭不投；读不出事件页时不凭猜测关账，留待既有退避与静默门处理。
+   */
+  async function turnStillLatest(
+    controller: NonNullable<HostCtx['sessionController']>,
+    sessionId: string,
+    turn: number | undefined,
+    endTime: number,
+    seq?: unknown,
+  ): Promise<boolean> {
+    if (typeof controller.page !== 'function') return true
+    const at = Number(seq)
+    let page: SessionPage | undefined
+    try {
+      page = await controller.page(
+        { address: { kind: 'session', sessionId }, ...(Number.isFinite(at) ? { throughSeq: at - 1 } : {}), maxMessages: MESSAGES_MAX },
+        AbortSignal.timeout(HISTORY_TIMEOUT_MS),
+      )
+    } catch (error) {
+      log(`${sessionId}'s event page could not be read (${reasonOf(error)}), so freshness could not be verified.`)
+      return true
+    }
+    if (page === undefined) return true
+    let newestTurn: number | undefined
+    let newestEndTime = 0
+    for (const raw of page.records ?? []) {
+      const event = raw?.event as AnyEvent | null
+      if (event === null || typeof event !== 'object') continue
+      if ((event.type === 'turn/start' || event.type === 'turn/end') && typeof event.data?.turn === 'number') {
+        newestTurn = newestTurn === undefined ? event.data.turn : Math.max(newestTurn, event.data.turn)
+      }
+      if (event.type === 'turn/end' && typeof event.time === 'number') {
+        newestEndTime = Math.max(newestEndTime, event.time)
+      }
+    }
+    if (turn !== undefined && newestTurn !== undefined && newestTurn > turn) {
+      log(`${sessionId} has a newer turn (${newestTurn}) than the receipt's turn (${turn}); the old receipt is closed without delivery.`)
+      return false
+    }
+    if (newestEndTime > endTime) {
+      log(`${sessionId} already ended a newer turn after ${endTime}; the old receipt is closed without delivery.`)
+      return false
+    }
+    return true
+  }
+
   async function resolveQuietly(controller: NonNullable<HostCtx['sessionController']>, sessionId: string): Promise<ResolvedAgent | undefined> {
     try {
       return await controller.resolveAgent?.(sessionId)
@@ -2596,7 +2589,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
   /**
    * 投一次回执给派活方，并顺带把账上这一单收口。
    * 返回值分三种（见 `DeliverOutcome`）：`pending` 才值得再试 —— 宿主说它还在跑、它自己派的活还没停、
-   * 读不到正文、宿主拒收；其余情形要么投成了，要么这一条永远不会成（没有派活方、正文里没有标记），
+   * 宿主拒收；其余情形要么投成了，要么这一条永远不会成（没有派活方、已被更新一轮顶掉），
    * 都在这里把账收掉，免得占着重试的次数。
    */
   async function deliver(
@@ -2627,6 +2620,17 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
     }
     // notified 记的是「这一段静默期已经投过完成回执」：结局回执既不读它，也不写它。
     if (!isEnding && notified.has(sessionId)) return 'closed'
+    // 盘上这一轮的账已经收口（delivered / abandoned）：不再投。防旧定时器在被取消前已被调度、
+    // 或同一轮重复触发时把已结清的旧账再发一次。
+    if (!outboxOff) {
+      try {
+        const entries = await readOutbox(outboxPath)
+        const mine = entries.filter(entry => entry.sessionId === sessionId && kindOf(entry) === 'receipt' && entry.endTime === endTime && (turn === undefined || entry.turn === undefined || entry.turn === turn))
+        if (mine.length > 0 && !mine.some(entry => entry.status === 'pending')) return 'closed'
+      } catch {
+        // 账读不出时交给既有幂等门与重试，不误投也不误关。
+      }
+    }
     const record = await recordOf(sessionId)
     if (record === undefined) return 'pending'
     // 幂等（跨实例）：notifiedAt 是上次投递的时刻，落在这一段静默期之内就不再投。
@@ -2661,6 +2665,21 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
     // 门二（复核空闲）与门三（还在等自己派的活）只拦完成回执：异常收尾的会话不一定是 idle
     // （blocked 常在等审批、被掐断的会话也可能仍报 running），宿主的 turn/end 比事后状态读更硬。
     const resolved = await resolveQuietly(controller, sessionId)
+    // 时序硬约束（0.20.0）：账上那一轮已不是宿主当前最新结束轮、或已有更新轮在跑／结束后已另记时，
+    // 旧账一律关闭不投。
+    if (!(await turnStillLatest(controller, sessionId, turn, endTime, resolved?.agent?.session?.seq))) {
+      await closeReceiptOfTurn(sessionId, endTime, { status: 'abandoned', abandonedReason: 'superseded', closedAt: now() })
+      return 'closed'
+    }
+    try {
+      const owed = pendingOf(await readOutbox(outboxPath), sessionId)
+      if (owed.some(entry => kindOf(entry) === 'receipt' && entry.endTime > endTime)) {
+        await closeReceiptOfTurn(sessionId, endTime, { status: 'abandoned', abandonedReason: 'superseded', closedAt: now() })
+        return 'closed'
+      }
+    } catch {
+      // 账暂时读不出时按既有退避重试处理，不凭猜测关账。
+    }
     if (!isEnding) {
       // 门二（复核空闲）：静默 ≠ 跑完 —— 等人工审批、等用户答问时同样安静。
       // 只认 'idle'，认不出的状态一律不投：宁可漏一条，也不投一条假回执。
@@ -2675,35 +2694,20 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
         return 'pending'
       }
     }
-    // 门四（终态标记）：这一轮收工到底算不算「这一单做完」，最懂的是派活方 —— 只有它在最终答复
-    // 的**末尾**写了终态标记才算（判定见 terminalMarkOf：只看最后一个非空行）。判定输入是该会话
-    // **最后一条** assistant 文本（不是整篇转写，且不过 clipText）；读不到或末尾没有标记一律不投：
-    // 宁可漏一条，也不投一条假回执。
-    // 同一段文本接着当回执正文/半成品输出来源（见 receiptText）：完成回执把最终答复原文带进回执
-    // （最多 MAX_RECEIPT_BODY_CHARS 字符，超出截断并提示用 read_session_transcript 读回原文）；
-    // 异常结局回执只取首行作可能不完整的输出；读回工具单条最多显示前 MESSAGE_CLIP 字符并标总长度。
+    // 0.20.0：取消终态标记门，不解析也不去除正文里可能出现的旧标记。
+    // 同一段文本接着当回执正文/半成品输出来源（见 receiptText）：完成回执把最后一条 assistant 正文
+    // 原样带进回执（最多 MAX_RECEIPT_BODY_CHARS 字符，超出截断并提示用 read_session_transcript 读回原文）；
+    // 读不到或为空时照投一条带会话 id 的机械说明，不静默扣住。异常结局回执只取首行作可能不完整的输出；
+    // 读回工具单条最多显示前 MESSAGE_CLIP 字符并标总长度。
     const lastText = await lastAssistantText(controller, sessionId, resolved?.agent?.session?.seq)
-    let mark: string
-    let conclusion: string | undefined
+    const conclusion = 'error' in lastText ? undefined : lastText.text
+    let mark = ''
     if (isEnding) {
-      // 异常收尾按定义没有终态标记可读：首行用宿主直报的结局标签；半成品读不到就只丢那一行，
-      // 不因为读不到正文把这条结局扣住（结局的事实来自 turn/end，不来自会话的最后一条文本）。
+      // 异常收尾的事实来自宿主 turn/end 的 reason：首行用宿主直报的结局标签；半成品读不到就只丢那一行，
+      // 不因为读不到正文把这条结局扣住。
       mark = endingMarkOf(endingKind)
-      conclusion = 'error' in lastText ? undefined : lastText.text
-    } else {
-      if ('error' in lastText) {
-        log(`${sessionId} went quiet, but ${lastText.error}; no receipt was sent.`)
-        return 'pending'
-      }
-      const found = terminalMarkOf(lastText.text)
-      if (found === undefined) {
-        log(`${sessionId} went quiet, but its last message has no terminal mark; receipt withheld (expected one of ${TERMINAL_MARKS.join(' / ')}).`)
-        // 这一条不是结论（中间收工）：账上这条永远投不出去，收掉；它下一轮真的收工时再记一条新的。
-        await closeReceiptOfTurn(sessionId, endTime, { status: 'abandoned', abandonedReason: 'superseded', closedAt: now() })
-        return 'closed'
-      }
-      mark = found
-      conclusion = lastText.text
+    } else if (conclusion === undefined) {
+      log(`${sessionId} went quiet, but ${lastText.error}; sending a textless normal-ending receipt.`)
     }
     // 终态已读免推（只对完成回执）：派活方若在等待期间已读过转录（台账 lastReadSeq >= 终态 headSeq），
     // 说明结论已被派活方拿到，不再往派活方队列里重复塞回执（防提前读后延后重推的双重事故）。
@@ -2846,53 +2850,12 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
   }
 
 
-  /** 记废：当场写入一条 abandoned 收口账（不进静默窗口、不投递），同时把这一单还挂着的旧账顶掉。 */
-  async function writeClosedReceipt(
-    sessionId: string,
-    dispatcher: string,
-    returnTo: string | undefined,
-    terminalKey: number,
-    endTime: number,
-    abandonedReason: ReceiptAbandonReason,
-    turn: number | undefined,
-    reason: string | undefined,
-  ): Promise<void> {
-    const entry: ReceiptEntry = {
-      receiptId: receiptIdOf(sessionId, terminalKey),
-      sessionId,
-      headSeq: terminalKey,
-      dispatcherSessionId: dispatcher,
-      ...(returnTo === undefined ? {} : { returnTo }),
-      mark: '',
-      ...(turn === undefined ? {} : { turn }),
-      ...(reason === undefined ? {} : { reason }),
-      endTime,
-      status: 'abandoned',
-      attempts: 0,
-      createdAt: endTime,
-      closedAt: endTime,
-      abandonedReason,
-    }
-    try {
-      await mutateOutbox(
-        outboxPath,
-        entries => {
-          // 记废是这一单的最新结论：之前还没投出去的 pending 账被它顶掉。
-          const kept = closeEntry(entries, sessionId, { status: 'abandoned', abandonedReason: 'superseded', closedAt: endTime }, { keep: entry.receiptId })
-          return enqueueEntry(kept, entry)
-        },
-        now(),
-      )
-    } catch (error) {
-      log(`the closed receipt for ${sessionId} could not be written to the receipt outbox (${reasonOf(error)}).`)
-    }
-  }
-
   /**
    * 收工那一刻把这一单的结论写进盘上账 —— 记账放在 turn/end，不放进 deliver：
    * 静默窗口还没到就重启、或当场被掐断，账上这条债仍然在，下次启动 `reconcile()` 会补投。
-   * 门与 deliver 同源（台账白名单、有派活方、不是自己派给自己）；能配对的每一单收口都留记录：
-   * 有终态标记 ⇒ pending（等投），completed 无标记 / 读不到正文 ⇒ 当场记废。
+   * 0.20.0：正常 completed 一律落一条 pending 待投回执（不再有终态标记门，也不再把正常收尾记成
+   * no-mark / unreadable）。读得到末条正文就用它的 seq 作 headSeq 与去重键；读不到或为空时沿用
+   * captureEnding 以 endTime 作收口时刻的先例（headSeq 与 receiptId 同用 endTime）。
    * 非正常收尾不在这里：那条走 `captureEnding`（结局回执）。
    */
   async function capture(sessionId: string, turn: number | undefined, reason: string | undefined, endTime: number): Promise<void> {
@@ -2901,35 +2864,28 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
     if (record === undefined) return
     const dispatcher = record.dispatcherSessionId
     if (dispatcher === undefined || dispatcher === '' || dispatcher === sessionId) return
-    // 配对口径（2026-12-02「有出必有回，有借必有贷」）：能配对到台账行、有派活方的每一单收口，
-    // 都要有一条明确记录——有终态标记 ⇒ pending（等投），无标记 ⇒ 当场记废。
     const controller = deps.controllerOf?.()
-    if (typeof controller?.resolveAgent !== 'function' || typeof controller.page !== 'function') {
-      log(`${sessionId} finished, but this host cannot read a session's reply; the receipt is written as abandoned (unreadable).`)
-      await writeClosedReceipt(sessionId, dispatcher, record.returnTo, endTime, endTime, 'unreadable', turn, reason)
-      return
-    }
-    const resolved = await resolveQuietly(controller, sessionId)
-    const reply = await lastAssistantReply(controller, sessionId, resolved?.agent?.session?.seq)
-    if ('error' in reply) {
-      log(`${sessionId} finished, but ${reply.error}; the receipt is written as abandoned (unreadable).`)
-      await writeClosedReceipt(sessionId, dispatcher, record.returnTo, endTime, endTime, 'unreadable', turn, reason)
-      return
-    }
-    const mark = terminalMarkOf(reply.text)
-    if (mark === undefined) {
-      log(`${sessionId} finished, but its last message has no terminal mark; the receipt is written as abandoned (no-mark), expected one of ${TERMINAL_MARKS.join(' / ')}.`)
-      await writeClosedReceipt(sessionId, dispatcher, record.returnTo, reply.seq, endTime, 'no-mark', turn, reason)
-      return
+    let terminalKey = endTime
+    if (typeof controller?.resolveAgent === 'function' && typeof controller?.page === 'function') {
+      const resolved = await resolveQuietly(controller, sessionId)
+      const reply = await lastAssistantReply(controller, sessionId, resolved?.agent?.session?.seq)
+      if ('error' in reply) {
+        log(`${sessionId} finished, but ${reply.error}; the receipt is recorded as pending with a textless note.`)
+      } else if (reply.text === '') {
+        log(`${sessionId} finished, but its last reply is empty; the receipt is recorded as pending with a textless note.`)
+      } else {
+        terminalKey = reply.seq
+      }
+    } else {
+      log(`${sessionId} finished, but this host cannot read a session's reply; the receipt is recorded as pending with a textless note.`)
     }
     const entry: ReceiptEntry = {
-      receiptId: receiptIdOf(sessionId, reply.seq),
+      receiptId: receiptIdOf(sessionId, terminalKey),
       sessionId,
-      headSeq: reply.seq,
+      headSeq: terminalKey,
       dispatcherSessionId: dispatcher,
       ...(record.dispatcherRef === undefined ? {} : { dispatcherRef: record.dispatcherRef }),
       ...(record.returnTo === undefined ? {} : { returnTo: record.returnTo }),
-      mark,
       ...(turn === undefined ? {} : { turn }),
       ...(reason === undefined ? {} : { reason }),
       endTime,
@@ -2941,9 +2897,11 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
       await mutateOutbox(
         outboxPath,
         entries => {
-          // 新的终态顶掉这一单还没投出去的旧账：旧账的结论已经被这一轮取代。
+          // 新一轮的收尾顶掉这一单还没投出去的旧账：旧账的结论已经被这一轮取代。
           const kept = closeEntry(entries, sessionId, { status: 'abandoned', abandonedReason: 'superseded', closedAt: endTime }, { keep: entry.receiptId })
-          return enqueueEntry(kept, entry)
+          // 同一 receiptId 的旧账若已收口（例如上一轮在 turn/start 被标 superseded，而这一轮末尾消息序号未变），
+          // 它是新一轮的待投回执，不是旧账的重复入账：丢掉已收口的同 id 旧条目再入账。
+          return enqueueEntry(kept.filter(item => !(item.receiptId === entry.receiptId && item.status !== 'pending')), entry)
         },
         now(),
       )
@@ -2953,7 +2911,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
   }
 
   /**
-   * 异常收尾的结局账：宿主直报的 reason 就是这一单的结论，不读正文、不判终态标记、不写 `writeClosedReceipt`。
+   * 异常收尾的结局账：宿主直报的 reason 就是这一单的结论，不读正文、不判终态标记。
    * 写盘是 await 的：宿主可能正在关停，账落了盘才谈得上重启后 `reconcile()` 补投。
    * 返回「这张账有没有落盘」：落盘成功才谈得上盘上幂等；写不进去的只能靠进程内那份防重复。
    */
@@ -3131,6 +3089,24 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
         pending.delete(sessionId)
       }
       notified.delete(sessionId)
+      // 时序硬约束（0.20.0）：上一轮尚未投出的待投回执必须作废，不能等新轮跑完或重启对账补发。
+      // 不新增持久字段或定时器：同步把该会话旧 pending 账标 superseded（只在 memory lane 内写盘）。
+      await serialize(async () => {
+        try {
+          await mutateOutbox(
+            outboxPath,
+            entries =>
+              entries.map(item =>
+                item.sessionId === sessionId && item.status === 'pending' && kindOf(item) === 'receipt'
+                  ? { ...item, status: 'abandoned', abandonedReason: 'superseded', closedAt: now() }
+                  : item,
+              ),
+            now(),
+          )
+        } catch (error) {
+          log(`the pending receipts for ${sessionId} could not be superseded on turn/start (${reasonOf(error)}).`)
+        }
+      })
       return
     }
     const reason = typeof event?.data?.reason?.kind === 'string' ? event.data.reason.kind : undefined

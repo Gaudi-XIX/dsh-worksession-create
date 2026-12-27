@@ -31,7 +31,7 @@ export const RECEIPT_RETENTION_MS = 86_400_000
 export const RECEIPT_OUTBOX_MAX = 100
 
 export type ReceiptStatus = 'pending' | 'delivered' | 'abandoned'
-/** 为什么放弃：被同一单更新的终态顶掉 / 派活方会话已经没了 / 试满了 max-attempts / 台账里已经没有这一单 / 正常收尾却无终态标记（no-mark）/ 非正常收尾（not-completed：0.14.0 及更早写下的旧账专用，0.15.0 起不再新增——异常收尾改投结局回执）/ 宿主给不出读正文的能力、正文读不出来（unreadable）。 */
+/** 为什么放弃：被同一单更新的终态顶掉 / 派活方会话已经没了 / 试满了 max-attempts / 台账里已经没有这一单 / 正常收尾却无终态标记（no-mark）/ 非正常收尾（not-completed：0.14.0 及更早写下的旧账专用）/ 宿主给不出读正文的能力、正文读不出来（unreadable）。no-mark / not-completed / unreadable 都是 0.20.0 以前的旧账专用：新代码不再新增，也不据旧标记改变动作。 */
 export type ReceiptAbandonReason =
   | 'superseded'
   | 'dispatcher-gone'
@@ -48,7 +48,7 @@ export type DeadlineState = {
   escalated?: boolean
 }
 
-/** 一条待办账。`headSeq` 是那一轮终态消息在会话里的事件序号，与 `sessionId` 一起充当去重键。 */
+/** 一条待办账。`headSeq` 是那一轮终态消息在会话里的事件序号（读不到正文时沿用 captureEnding 先例记 endTime 收口时刻），与 `sessionId` 一起充当去重键。 */
 export type ReceiptEntry = {
   receiptId: string
   sessionId: string
@@ -58,7 +58,8 @@ export type ReceiptEntry = {
   deliveredTo?: string
   ghostDeliveredAt?: number
   returnTo?: string
-  mark: string
+  /** 旧账里模型写的终态标记（0.20.0 前）。新回执不再写；读旧账照常，不据它改动作。 */
+  mark?: string
   turn?: number
   reason?: string
   /** 0.15.0 起：宿主直报的结束原因（异常结局回执才有）。完成回执没有这个字段。 */

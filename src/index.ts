@@ -54,7 +54,7 @@ const CREATE_DESCRIPTION_BASE = [
   '`permission` is also normally omitted. A non-empty `permission` argument wins; otherwise a non-default `permission` in `launch-options.json` is used. When the argument is omitted and the config keeps the built-in default, the plugin requests `danger-full-access` if the host has `commands.execute`; when the host lacks it, no preset is set and the Session runs at the host default, reported in `permissionNote`. A non-empty `permission` argument (even `danger-full-access`) or a non-default config value fails with `host-missing` when the host lacks `commands.execute`. `read-only`, `workspace-write`, and `auto` have their approval policy pinned to `never` after creation and before the prompt; `auto` still has the host auto-review every tool call and requires the approval service. Other modes leave the approval policy alone. The result and ledger record the requested name; the Session record kept by the host is the authority on what actually took effect.',
   'Receipts for this dispatch go to the dispatching Session by default, or to `return_to` when given. `return_to` accepts an explicit `session-…` id; when the optional DSBot identity row (`dsh-worksession-create/dsbot`) is mounted and readable, it also accepts the Bot\'s id, name, role, alias, or current Session id. `return_to` also becomes the ledger\'s `dispatcherSessionId` and the target Session consulted for the effort fallback and the agy-provider check. Both completion receipts and abnormal-ending receipts go to that target.',
   'Use it to open a work line in a project. The Session belongs to the user, not to the calling Session.',
-  'When it finishes, that Session must write exactly one terminal mark in its final reply, and there are only two: [DISPATCH DONE] (the whole task is done) or [DISPATCH BLOCKED] (stopped: stuck, cannot continue, or the user must decide something). A turn that ends normally is answered only when that mark is present: with it you get a receipt, without it you get nothing, so a reply with no mark reads as "this round is over, still waiting on work I dispatched". A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) is answered differently: you get an end-of-turn receipt naming that reason, so an abnormal end never reads as "still running". Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. The plugin appends the mark requirement to the prompt automatically, so you do not need to repeat it; if your prompt already names a specific mark, the Session follows yours.',
+  'When a turn ends normally, the plugin sends that Session\'s last assistant reply back to the receipt target once the Session is quiet (120 seconds with no new turn, status idle, its own child dispatches stopped, and the transcript not already read); no terminal mark is required in the reply. The receipt body is the last assistant reply verbatim (up to 12000 chars); if the reply could not be read or was empty, a short mechanical note naming the Session id is sent instead. A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) gets an end-of-turn receipt naming that reason immediately, without waiting for quiet. Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. A new turn supersedes any pending receipt from an earlier turn.',
 
 ].join(' ')
 
@@ -66,7 +66,7 @@ const MESSAGE_DESCRIPTION = [
   'Send one more message into a Session that already exists, by its session id. No new Session is created.',
   'This is how a dispatch that is already running gets corrected or added to, and how an idle Session is resumed in place without replaying its whole history into a new one.',
   'A running Session gets the message spliced into the turn that is in flight (mode "steer"): the host delivers it at once, so the Session reads it on its next step instead of waiting for the turn to end.',
-  'An idle Session (its turn has finished) always gets the message queued into the same Session (mode "queue"), whether or not its last message carries a terminal mark and whether or not the dispatch ledger still lists it in flight. A terminal mark only says which receipt goes upstream; it never decides whether this Session may be continued.',
+  'An idle Session (its turn has finished) always gets the message queued into the same Session (mode "queue"), whether or not the dispatch ledger still lists it in flight; the receipt mechanism never decides whether this Session may be continued.',
   'The result states the delivery mode actually used and the state the harness reported (running, idle, or unreported); only a running Session is reported as steered.',
   'After sending, end your turn: when the target Session finishes, its terminal receipt arrives by itself, so there is no need to read the transcript just to confirm this message was received.',
   'A session id this harness does not know is refused and nothing is sent; the call reports what it actually did.',
@@ -365,8 +365,8 @@ export function apply(ctx: HostCtx): void {
   void refreshCreateDescription(createTool, ctx, presetState)
 
   // 回执：监听宿主的会话事件面（turn/start · turn/end），只认台账里本插件派出去的会话。
-  // 完成回执：安静满 120 秒、宿主复核为 idle、它自己派的活都停了，**且被派会话最终答复里有终态标记**时，
-  // 用 controller.prompt(mode:'queue') 投一条短回执给派活人。
+  // 完成回执：安静满 120 秒、宿主复核为 idle、它自己派的活都停了时，用 controller.prompt(mode:'queue')
+  // 把该会话最后一条 assistant 正文原样投给派活人；0.20.0 起不要求也不解析终态标记。
   // 结局回执（0.15.0）：非正常收尾（aborted / interrupted / error / blocked / max-tokens）不等静默窗口，
   // 当场记一条结局账并投一次 —— 宿主直报的 reason 就是结论，不读正文、不判终态标记。
   // 这一处挂在 ctx 上而不是工具里 —— 没人调用工具时也要有东西替我们盯着（用户 2026-10-28 要求）。

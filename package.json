@@ -1,7 +1,7 @@
 {
   "name": "dsh-worksession-create",
-  "version": "0.19.0",
-  "description": "DSH 里的极简个人 Agent 种子：给已经会对话的 AI 四个会话工具——create_session 派发、session_message 续投、read_session_transcript 读回、list_dispatched_sessions 看台账；工作收尾时由回执机制送回结局（异常收尾立即发；正常收尾须带终态标记并通过静默、idle、子派单检查，已读免推；尽力送达，可能无法补投）。路由、分工与工作习惯由它在真实使用里自己长出来；不预装组织、人格、记忆、日程或工作流，不是完整 Super-agent 的实现。不绑定 DSBot，DSBot 身份解析只是同包可选行。派发与回执直接调用宿主会话控制器；启动参数以 launch-options.json 为准（首次生成取宿主当时默认）；回执先落盘再投递、重启后补投；终态标记只管回执，不拦续投；后台任务只给工作会话；派单对话单轮运行超时只向 Bot 自己的当前会话 steer 一句提醒，不自动停、不盯工作会话。",
+  "version": "0.20.0",
+  "description": "DSH 里的极简个人 Agent 种子：给已经会对话的 AI 四个会话工具——create_session 派发、session_message 续投、read_session_transcript 读回、list_dispatched_sessions 看台账；工作收尾时由回执机制送回结局（异常收尾立即发结局回执；正常收尾不要求任何终态标记，安静满 120 秒并通过 idle、子派单检查后自动回交最后一条助手正文，读不到或为空时投一条带会话 id 的仅说明回执；已读免推；尽力送达，可能无法补投）。路由、分工与工作习惯由它在真实使用里自己长出来；不预装组织、人格、记忆、日程或工作流，不是完整 Super-agent 的实现。不绑定 DSBot，DSBot 身份解析只是同包可选行。派发与回执直接调用宿主会话控制器；启动参数以 launch-options.json 为准（首次生成取宿主当时默认）；新回执先落盘再投递、重启后补投，新一轮 turn/start 作废旧待投回执；回执不按正文里的状态标记改变动作；后台任务只给工作会话；派单对话单轮运行超时只向 Bot 自己的当前会话 steer 一句提醒，不自动停、不盯工作会话。",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",

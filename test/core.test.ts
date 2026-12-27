@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { TEST_TIMEOUT_MS, uniqueTmpRoot } from './helpers/tmp-root'
 
 setDefaultTimeout(TEST_TIMEOUT_MS)
-import { SessionCreateError, TERMINAL_MARK_INSTRUCTION, appendDispatch, createSessionIn as coreCreateSessionIn, defaultLedgerPath, findOwningWorkspace, messageSessionIn, preflight, readLedger, resolveReturnTargetLiteral, resolveServices, terminalMarkOf, trimLedger, withTerminalMarkInstruction, type DispatchRecord, type HostCtx, type SessionPage, type WorkspaceEntry } from '../src/core'
+import { SessionCreateError, appendDispatch, createSessionIn as coreCreateSessionIn, defaultLedgerPath, findOwningWorkspace, messageSessionIn, preflight, readLedger, resolveReturnTargetLiteral, resolveServices, trimLedger, type DispatchRecord, type HostCtx, type SessionPage, type WorkspaceEntry } from '../src/core'
 import { LAUNCH_OPTIONS_ENV } from '../src/config'
 import { RECEIPT_OUTBOX_DISABLE_ENV, RECEIPT_OUTBOX_ENV, RECEIPT_OUTBOX_FILE, enqueueDeadline, readOutbox } from '../src/outbox'
 
@@ -731,8 +731,8 @@ describe('folder 落位', () => {
       expect(calls.rename[0][1]).toBe('工作线')
       expect(calls.prompt).toHaveLength(1)
       expect(calls.prompt[0]).toMatchObject({ sessionId: 'sess-1', mode: 'queue' })
-      // A1：投递文本 = 原 prompt 逐字前缀 + 固定要求段；台账 promptHead 仍取原 prompt（见下节）。
-      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: withTerminalMarkInstruction('干活') }])
+      // 0.20.0：投递文本 = 原 prompt 逐字，不追加任何要求段；台账 promptHead 仍取原 prompt。
+      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: '干活' }])
       expect(result).toMatchObject({ sessionId: 'sess-1', title: '工作线', renamed: true })
       expect(result.placement).toContain('目录工作区')
     } finally {
@@ -750,31 +750,23 @@ describe('folder 落位', () => {
   })
 })
 
-// 2026-11-11 R1：派送时把终态标记要求随 prompt 投给新会话。
-// 期望文本写死在这里，不用被测常量自己断言自己 —— 源码文案漂移就必须让这些用例变红。
-const R1_INSTRUCTION = '[回执要求] 禁弹窗；最终回复的最后一个非空行只写标记本身：[DISPATCH DONE] 或 [DISPATCH BLOCKED]（派单提示词已指定具体标记时，以它为准）。'
-
-describe('派送时自动追加终态标记要求（R1）', () => {
-  test('A1 要求段逐字固定；拼接只做「原 prompt + 空行 + 分隔线 + 要求段」', () => {
-    expect(TERMINAL_MARK_INSTRUCTION).toBe(R1_INSTRUCTION)
-    const prompt = '查清这个 bug\n不要改别的文件'
-    expect(withTerminalMarkInstruction(prompt)).toBe(`${prompt}\n\n---\n${R1_INSTRUCTION}`)
-    expect(withTerminalMarkInstruction(prompt).startsWith(prompt)).toBe(true)
-  })
-
-  test('A1 实跑 createSessionIn：投递文本逐字 = 原 prompt 前缀 + 要求段', async () => {
+// 0.20.0：派送不再向 prompt 追加任何终态标记要求（原 R1 要求段与 terminalMarkOf 一并删除）。
+describe('派送不再追加终态标记要求（0.20.0）', () => {
+  test('A1 投递文本逐字等于原 prompt：不追加分隔线或要求段', async () => {
     const dir = await tempFolder()
     try {
       const { ctx, calls } = fakeCtx({ workspaces: { 'ws-dir': { id: 'ws-dir', title: '目录工作区', path: dir } } })
-      const prompt = '把这一单做完'
+      const prompt = '把这一单做完\n不要改别的文件'
       await createSessionIn(ctx, { title: 'R1', prompt, folder: dir })
-      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: `${prompt}\n\n---\n${R1_INSTRUCTION}` }])
+      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: prompt }])
+      expect(calls.prompt[0].content[0].text).not.toContain('[回执要求]')
+      expect(calls.prompt[0].content[0].text).not.toContain('[DISPATCH DONE]')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
   })
 
-  test('A4 台账 promptHead 仍是原 prompt，不含要求段', async () => {
+  test('A4 台账 promptHead 仍是原 prompt', async () => {
     const dir = await tempFolder()
     try {
       const ledger = join(dir, 'ledger.jsonl')
@@ -787,18 +779,6 @@ describe('派送时自动追加终态标记要求（R1）', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
-  })
-
-  test('A5 要求段点明门四口径的要点', () => {
-    expect(TERMINAL_MARK_INSTRUCTION).toContain('禁弹窗')
-    expect(TERMINAL_MARK_INSTRUCTION).toContain('最后一个非空行')
-    expect(TERMINAL_MARK_INSTRUCTION).toContain('以它为准')
-  })
-
-  test('A8 追加段本身不会被误判成终态标记；按它作答则命中；标记写在首行不命中', () => {
-    expect(terminalMarkOf(TERMINAL_MARK_INSTRUCTION)).toBeUndefined()
-    expect(terminalMarkOf('查完了，报告已落盘\n[DISPATCH DONE]')).toBe('[DISPATCH DONE]')
-    expect(terminalMarkOf('[DISPATCH DONE]\n查完了，报告已落盘')).toBeUndefined()
   })
 })
 
@@ -1534,7 +1514,7 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
     expect(calls.prompt[0].content).toEqual([{ type: 'text', text: message }])
   })
 
-  test('A2 末条以 [DISPATCH DONE] 收口 → 仍支持 queue 追加后续调研与追问', async () => {
+  test('A2 末条带旧 [DISPATCH DONE] 的会话 → 仍支持 queue 追加后续调研与追问（旧标记只当正文）', async () => {
     const sessionId = uniq('a2')
     await seed(sessionId)
     const { ctx, calls } = fakeCtx({

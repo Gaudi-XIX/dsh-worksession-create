@@ -12,7 +12,6 @@ import {
   MAX_RECEIPT_BODY_CHARS,
   MESSAGE_CLIP,
   QUIET_WINDOW_MS,
-  TERMINAL_MARKS,
   appendDispatch,
   conclusionLine,
   createDispatchNotifier,
@@ -20,7 +19,6 @@ import {
   readLedger,
   receiptText,
   suggestDeadlineSeconds,
-  terminalMarkOf,
   type DispatchRecord,
   type HostCtx,
 } from '../src/core'
@@ -46,8 +44,8 @@ type Scenario = {
   /** 宿主拒收这条提示词。 */
   promptThrows?: boolean
   /**
-   * 门四读到的**末条** assistant 文本。缺省是一个带 [DISPATCH DONE] 的合成答复，
-   * 让「应当投出」的既有用例继续成立；`null` = 一条带文本的 assistant 消息都没有。
+   * 读到的**末条** assistant 文本。缺省是一条无标记的普通正文，
+   * `null` = 一条带文本的 assistant 消息都没有。
    */
   lastText?: string | null
   /** 宿主没有 sessionController.page（老宿主 / 假载体）。 */
@@ -96,8 +94,8 @@ function harness(name: string, scenario: Scenario = {}) {
   const logs: string[] = []
   let clock = 2_000_000
 
-  // 门四的读回通道：形状照真实存储（assistant/message 的文本在 data.message.content 的 text 块里，
-  // 与 fixtures/events.ts 同口径）；默认给一个带 [DISPATCH DONE] 的合成答复。
+  // 读回通道：形状照真实存储（assistant/message 的文本在 data.message.content 的 text 块里，
+  // 与 fixtures/events.ts 同口径）；默认给一条无标记的普通正文。
   const page = async () => {
     if (scenario.pageThrows === true) throw new Error('the harness would not page this Session')
     if (scenario.emptyPage === true) return { records: [], hasMore: false }
@@ -110,7 +108,7 @@ function harness(name: string, scenario: Scenario = {}) {
         hasMore: false,
       }
     }
-    const text = scenario.lastText === undefined ? '改完了，结论是 A。\n[DISPATCH DONE]' : scenario.lastText
+    const text = scenario.lastText === undefined ? '改完了，结论是 A。' : scenario.lastText
     if (text === null) {
       return { records: [{ event: { type: 'turn/end', seq: 12, data: { turn: 1, reason: { kind: 'completed' } } } }], hasMore: false }
     }
@@ -262,13 +260,14 @@ describe('完成回执：投递通道与正文', () => {
     expect(typeof h.prompts[0].requestId).toBe('string')
     const text = (h.prompts[0].content as { type: string; text: string }[])[0].text
     const lines = text.split('\n')
-    // 首行是「哪一单」：标题 + 终态标记 + sessionId + 结束时刻 + 轮次/原因，永远原样、不参与截断。
-    expect(lines[0].startsWith('[Dispatch receipt · 投标跟进] [DISPATCH DONE] · session sess-1 · ended ')).toBe(true)
+    // 首行是「哪一单」：标题 + sessionId + 结束时刻 + 轮次/原因；0.20.0 起首行不带模型写的状态标记。
+    expect(lines[0].startsWith('[Dispatch receipt · 投标跟进] · session sess-1 · ended ')).toBe(true)
     expect(lines[0]).toContain('turn 1')
     expect(lines[0]).toContain('reason: completed')
+    expect(lines[0]).not.toContain('[DISPATCH DONE]')
     // 第二段直接带最终答复原文（去掉首尾空白，最多 12000 字符；超出截断并给读回指针）。
-    expect(lines[0]).toContain('[Dispatch receipt · 投标跟进]')
     expect(text).toContain('改完了，结论是 A。')
+    expect(text.split('\n').slice(1).join('\n')).toBe('改完了，结论是 A。')
     expect(text).not.toContain('先想一下')
     expect(text).not.toMatch(/取全文|看全文|full[\s-]*text/i)
     // 复核顺序：先向宿主核目标会话是否真的空闲，再核派活方还在不在。
@@ -280,27 +279,31 @@ describe('完成回执：投递通道与正文', () => {
     expect(typeof (await readLedger(h.ledgerPath))[0].notifiedAt).toBe('number')
   })
 
-  test('回执正文：首行是标题与终态标记；第二段带最终答复原文，缺省时退回标记', () => {
-    const text = receiptText({ title: '投标跟进' }, 'sess-9', 1_769_000_000_000, '[NEEDS USER]', 3, 'completed')
-    expect(text.startsWith('[Dispatch receipt · 投标跟进] [NEEDS USER] · session sess-9 · ended ')).toBe(true)
+  test('回执正文：首行无模型状态标记；第二段是最终答复原文；正文缺省时是带会话 id 的机械说明', () => {
+    const text = receiptText({ title: '投标跟进' }, 'sess-9', 1_769_000_000_000, '', 3, 'completed', '结论正文')
+    expect(text.startsWith('[Dispatch receipt · 投标跟进] · session sess-9 · ended ')).toBe(true)
+    expect(text.split('\n')[0]).not.toContain('[DISPATCH DONE]')
+    expect(text.split('\n')[0]).not.toContain('[NEEDS USER]')
     expect(text).toContain('turn 3')
     expect(text).toContain('reason: completed')
     expect(text).toContain('2026-')
-    // 硬约束：第二段不许退化回「只有首行」。结论缺省（或只有空白）时退回标记本身。
-    const blank = receiptText({ title: '投标跟进' }, 'sess-9', 0, '[DISPATCH DONE]', 1, 'completed', '   ')
+    // 正文缺省（或只有空白）时发一条带会话 id 的机械说明，不静默扣住。
+    const blank = receiptText({ title: '投标跟进' }, 'sess-9', 0, '', 1, 'completed', '   ')
     expect(blank.split('\n')).toHaveLength(2)
-    expect(blank.split('\n')[1]).toBe('[DISPATCH DONE]')
+    expect(blank.split('\n')[1]).toContain('ended normally')
+    expect(blank.split('\n')[1]).toContain('could not be read or was empty')
+    expect(blank.split('\n')[1]).toContain('sess-9')
     // 标题与轮次缺失时也要能写出话，不许出现 undefined。
-    const bare = receiptText({}, 'sess-9', 0, '[DISPATCH DONE]')
-    expect(bare.startsWith('[Dispatch receipt · (untitled)] [DISPATCH DONE]')).toBe(true)
+    const bare = receiptText({}, 'sess-9', 0)
+    expect(bare.startsWith('[Dispatch receipt · (untitled)] · session sess-9')).toBe(true)
     expect(bare).toContain('turn ?')
     expect(bare).not.toContain('undefined')
-    // 正文整体进回执（去掉首尾空白），不做首行提取，也不提前截断。
+    // 正文整体进回执（去掉首尾空白），不做首行提取，也不提前截断；正文里旧标记原样保留。
     const withBody = receiptText(
       { title: '投标跟进' },
       'sess-9',
       0,
-      '[DISPATCH DONE]',
+      '',
       1,
       'completed',
       '# 结论：全绿\n- 明细见报告\n[DISPATCH DONE]',
@@ -312,9 +315,10 @@ describe('完成回执：投递通道与正文', () => {
     const long = `${'情况说明。'.repeat(3000)}\n[DISPATCH DONE]`
     expect(long.length).toBeGreaterThan(MAX_RECEIPT_BODY_CHARS)
     expect(MAX_RECEIPT_BODY_CHARS).toBe(12000)
-    const text = receiptText({ title: '投标跟进' }, 'sess-9', 1_769_000_000_000, '[DISPATCH DONE]', 2, 'completed', long)
+    const text = receiptText({ title: '投标跟进' }, 'sess-9', 1_769_000_000_000, '', 2, 'completed', long)
     const parts = text.split('\n')
-    expect(parts[0]).toContain('[DISPATCH DONE]')
+    expect(parts[0]).toContain('[Dispatch receipt · 投标跟进] · session sess-9')
+    expect(parts[0]).not.toContain('[DISPATCH DONE]')
     // 行为与上限不变：正文只取前 12000 字符，第 12001 个字符不进回执；首行不参与截断。
     expect(text).toContain(long.slice(0, MAX_RECEIPT_BODY_CHARS))
     expect(text).not.toContain(long.slice(0, MAX_RECEIPT_BODY_CHARS + 1))
@@ -327,13 +331,13 @@ describe('完成回执：投递通道与正文', () => {
   })
 
   test('conclusionLine（正常收尾短结论指针）：末尾只承诺读回原文，明说单条最多显示前 2000 字符并标出总长度', () => {
-    const text = conclusionLine('# 结论：全绿\n- 明细见报告\n[DISPATCH DONE]', 'sess-9', '[DISPATCH DONE]')
+    const text = conclusionLine('# 结论：全绿\n- 明细见报告\n[DISPATCH DONE]', 'sess-9')
     expect(text).toBe(`结论：全绿 · session sess-9 · read_session_transcript 读回原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）`)
     expect(text).toContain('单条最多显示前 2000 字符并标出总长度')
     expect(text).not.toMatch(/取全文|看全文|full[\s-]*text|全文/i)
-    // 取不到结论行时退回标记本身；指针同样只承诺读回原文 + 明说单条上限。
-    const blank = conclusionLine('   ', 'sess-9', '[DISPATCH DONE]')
-    expect(blank).toBe(`[DISPATCH DONE] · session sess-9 · read_session_transcript 读回原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）`)
+    // 取不到结论行时给出机械占位，不要求模型写标记。
+    const blank = conclusionLine('   ', 'sess-9')
+    expect(blank).toBe(`(no final reply) · session sess-9 · read_session_transcript 读回原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）`)
     expect(blank).not.toMatch(/取全文|看全文|full[\s-]*text|全文/i)
   })
 
@@ -402,7 +406,7 @@ describe('结局回执：宿主直报的 reason 就是结论，不读正文、�
       expect(lines[0]).not.toContain('[DISPATCH DONE]')
       expect(lines[0]).toContain(`reason: ${kind}`)
       expect(text).toContain('This dispatch did not finish:')
-      expect(text).toContain('No terminal mark was written for it, so nothing here counts as done.')
+      expect(text).not.toContain('No terminal mark was written for it')
       // 两类 nextSteps 都只承诺读回原文并明说单条 2000 字符上限，不承诺拿回超长消息的完整内容。
       expect(text).toContain(`read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`)
       expect(text).toContain(kind === 'blocked' ? '这条会话停在等审批或答问' : '结局已终：这条会话不会自己继续')
@@ -484,150 +488,86 @@ describe('完成回执：门三，自己派的活还没停就不算做完', () =
   })
 })
 
-describe('完成回执：门四，只认派活方写在最终答复里的终态标记', () => {
-  test('终态标记只认正文末尾：正文中间引用 [DISPATCH DONE] 不算（session-126369fb 那种误判）', () => {
-    expect(terminalMarkOf('报告里写了一句「末行恰一个 [DISPATCH DONE]」，但这一条正文并没有以标记结尾。')).toBeUndefined()
-  })
-
-  test('终态标记只认正文末尾：最后一个非空行就是标记 → 命中，允许行尾少量标点', () => {
-    expect(terminalMarkOf('改完了。\n[DISPATCH DONE]')).toBe('[DISPATCH DONE]')
-    expect(terminalMarkOf('改完了。\n[NEEDS USER]。')).toBe('[NEEDS USER]')
-    expect(terminalMarkOf('改完了。\n[DISPATCH BLOCKED]\n')).toBe('[DISPATCH BLOCKED]')
-  })
-
-  test('终态标记只认正文末尾：末行标记前后带空白（含空行）→ 仍命中', () => {
-    expect(terminalMarkOf('  改完了。 \n\n  [NEEDS USER]  \n\n')).toBe('[NEEDS USER]')
-    expect(terminalMarkOf('\t[DISPATCH DONE]\t')).toBe('[DISPATCH DONE]')
-  })
-
-  test('终态标记只认正文末尾：末行标记后面还跟着别的文字 → 不算', () => {
-    expect(terminalMarkOf('改完了。\n[DISPATCH DONE] 但还没推送')).toBeUndefined()
-  })
-
-  for (const mark of TERMINAL_MARKS) {
-    test(`末条 assistant 文本里有 ${mark} → 照投，且正文里带这个标记`, async () => {
-      const h = harness(`mark-${mark.replace(/[[\]]/g, '')}`, { lastText: `这一单到这里。\n${mark}` })
-      await seed(h.ledgerPath)
-      await endTurn(h.notifier, 2)
-      await fire(h.timers[0])
-      expect(h.prompts).toHaveLength(1)
-      expect(h.prompts[0].mode).toBe('queue')
-      const text = (h.prompts[0].content as { type: string; text: string }[])[0].text
-      expect(text).toContain(mark)
-      expect(text).toContain('sess-1')
-    })
-  }
-
-  test('末条文本逐字列举三个标记、末行才是结论 → 只认末行的 [DISPATCH DONE]，正文里提到的其它标记不参与', async () => {
-    const h = harness('mark-multi-done', {
-      lastText: '三个标记 [DISPATCH DONE]／[NEEDS USER]／[DISPATCH BLOCKED] 都实现了。\n结论：全绿。\n[DISPATCH DONE]',
-    })
+describe('完成回执：0.20.0 无标记自动回交（原门四已删除）', () => {
+  test('普通正文、无任何标记 → 静默后照投一次，正文原样送达、首行无模型状态标记', async () => {
+    const h = harness('plain-finish', { lastText: '这一轮先到这，等第三章跑完再看。' })
     await seed(h.ledgerPath)
     await endTurn(h.notifier, 2)
     await fire(h.timers[0])
     expect(h.prompts).toHaveLength(1)
-    const text = (h.prompts[0].content as { type: string; text: string }[])[0].text
-    // 末行是 [DISPATCH DONE]；首行认单只带这一个标记。
-    expect(text.split('\n')[0]).toContain('[DISPATCH DONE]')
-    expect(text.split('\n')[0]).not.toContain('[DISPATCH BLOCKED]')
+    const text = textOf(h.prompts[0])
+    expect(text.split('\n')[0]).not.toContain('[DISPATCH DONE]')
+    expect(text.split('\n').slice(1).join('\n')).toBe('这一轮先到这，等第三章跑完再看。')
   })
 
-  test('末条正文只是引用了一句标记（没有以标记结尾）→ 不投，出声「no terminal mark」', async () => {
-    const h = harness('quoted-mark', {
+  test('旧会话正文仍带 [DISPATCH DONE] → 原样送达，不作为动作依据，也不出现 no-mark 丢弃', async () => {
+    const h = harness('legacy-mark', { lastText: '改完了。\n[DISPATCH DONE]' })
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 2)
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(1)
+    const text = textOf(h.prompts[0])
+    expect(text).toContain('改完了。\n[DISPATCH DONE]')
+    expect(text.split('\n')[0]).not.toContain('[DISPATCH DONE]')
+    expect(h.logs.some(line => line.includes('no terminal mark'))).toBe(false)
+    expect(h.logs.some(line => line.includes('no-mark'))).toBe(false)
+  })
+
+  test('正文中间只引用旧标记 → 同样照投，插件不解析标记', async () => {
+    const h = harness('quoted-legacy-mark', {
       lastText: '报告里写了一句「末行恰一个 [DISPATCH DONE]」，但这一条正文并没有以标记结尾。',
     })
     await seed(h.ledgerPath)
     await endTurn(h.notifier, 2)
     await fire(h.timers[0])
-    expect(h.prompts).toHaveLength(0)
-    expect(h.logs.some(line => line.includes('no terminal mark'))).toBe(true)
-  })
-
-  test('末行写 [DISPATCH BLOCKED] → 回执文本带 [DISPATCH BLOCKED]', async () => {
-    const h = harness('mark-multi-blocked', {
-      lastText: '三个标记都实现了。\n结论：卡在第三章。\n[DISPATCH BLOCKED]',
-    })
-    await seed(h.ledgerPath)
-    await endTurn(h.notifier, 2)
-    await fire(h.timers[0])
     expect(h.prompts).toHaveLength(1)
-    const text = (h.prompts[0].content as { type: string; text: string }[])[0].text
-    expect(text).toContain('[DISPATCH BLOCKED]')
+    expect(textOf(h.prompts[0])).toContain('末行恰一个 [DISPATCH DONE]')
   })
 
-  test('末条文本里一个终态标记都没有 → 不投，出声「no terminal mark」', async () => {
-    const h = harness('no-mark', { lastText: '这一轮先到这，等第三章跑完再看。' })
-    await seed(h.ledgerPath)
-    await endTurn(h.notifier, 2)
-    await fire(h.timers[0])
-    expect(h.prompts).toHaveLength(0)
-    expect(h.logs.some(line => line.includes('no terminal mark'))).toBe(true)
-    // 没投就不许记 notifiedAt：它后来又写了标记、再安静下来时还要能投。
-    expect((await readLedger(h.ledgerPath))[0].notifiedAt).toBeUndefined()
-  })
-
-  test('末条文本超过 2000 字符、标记在最末尾 → 仍投（判定取的是未截断文本）', async () => {
-    const longText = `${'情况说明。'.repeat(400)}\n[DISPATCH DONE]`
-    expect(longText.length).toBeGreaterThan(2000)
-    const h = harness('long-text', { lastText: longText })
-    await seed(h.ledgerPath)
-    await endTurn(h.notifier, 3)
-    await fire(h.timers[0])
-    // clipText（MESSAGE_CLIP = 2000）会把末尾截掉；门四读的是原始事件，所以仍看得到标记。
-    expect(h.prompts).toHaveLength(1)
-    const text = (h.prompts[0].content as { text: string }[])[0].text
-    // 首行认单不受影响；正文直接透传末轮结论
-    const parts = text.split('\n')
-    expect(parts[0]).toContain('[DISPATCH DONE]')
-    expect(text).toContain('情况说明。')
-    expect(text).not.toContain('conclusion cut')
-  })
-
-  test('page 不在宿主服务面 → 不投、出声', async () => {
-    const h = harness('no-page', { pageMissing: true })
-    await seed(h.ledgerPath)
-    await endTurn(h.notifier, 1)
-    await fire(h.timers[0])
-    expect(h.prompts).toHaveLength(0)
-    expect(h.logs.some(line => line.includes('no sessionController.page'))).toBe(true)
-  })
-
-  test('page 抛错 → 不投、出声', async () => {
-    const h = harness('page-throws', { pageThrows: true })
-    await seed(h.ledgerPath)
-    await endTurn(h.notifier, 1)
-    await fire(h.timers[0])
-    expect(h.prompts).toHaveLength(0)
-    expect(h.logs.some(line => line.includes('could not be read'))).toBe(true)
-  })
-
-  test('page 里 records 为空 / 没有 assistant 文本 → 不投、出声', async () => {
-    for (const [name, scenario] of [['empty-page', { emptyPage: true }], ['no-assistant', { lastText: null }]] as const) {
+  test('读不到或读空正文 → 仍投仅说明回执，不记 abandoned (unreadable)', async () => {
+    for (const [name, scenario] of [
+      ['no-page', { pageMissing: true }],
+      ['page-throws', { pageThrows: true }],
+      ['empty-page', { emptyPage: true }],
+      ['no-assistant', { lastText: null }],
+      ['window-no-assistant', { windowWithoutAssistant: true }],
+      ['no-seq', { seq: undefined }],
+    ] as const) {
       const h = harness(name, scenario)
       await seed(h.ledgerPath)
       await endTurn(h.notifier, 1)
+      await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, `${name} receipt captured`)
+      const captured = await readOutbox(h.outboxPath)
+      expect(captured[0].status).toBe('pending')
+      expect(captured[0].abandonedReason).toBeUndefined()
       await fire(h.timers[0])
-      expect(h.prompts).toHaveLength(0)
-      expect(h.logs.some(line => line.includes('no assistant message with text'))).toBe(true)
+      expect(h.prompts).toHaveLength(1)
+      const text = textOf(h.prompts[0])
+      expect(text).toContain('ended normally')
+      expect(text).toContain('could not be read or was empty')
+      expect(text).toContain('sess-1')
+      const after = await readOutbox(h.outboxPath)
+      expect(after[0].status).toBe('delivered')
     }
   })
 
-  test('8 条事件窗口里没有 assistant 文本（更早那条在窗口外）→ 不投、出声', async () => {
-    const h = harness('window-no-assistant', { windowWithoutAssistant: true })
+  test('读不到正文时待投可重试，重试成功即结清，不会永远 pending', async () => {
+    const h = harness('textless-retry', { pageMissing: true, promptFails: 1 })
     await seed(h.ledgerPath)
     await endTurn(h.notifier, 1)
+    await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'the textless receipt to be captured')
+    const captured = await readOutbox(h.outboxPath)
+    expect(captured[0].status).toBe('pending')
+    expect(captured[0].receiptId).toBe('sess-1@2000000')
+    h.tick(QUIET_WINDOW_MS)
     await fire(h.timers[0])
     expect(h.prompts).toHaveLength(0)
-    expect(h.logs.some(line => line.includes('no assistant message with text was found among its last events'))).toBe(true)
-  })
-
-  test('resolveAgent 没给出有限的 seq → 不投、出声', async () => {
-    const h = harness('no-seq', { seq: undefined })
-    await seed(h.ledgerPath)
-    await endTurn(h.notifier, 1)
-    await fire(h.timers[0])
-    expect(h.prompts).toHaveLength(0)
-    expect(h.logs.some(line => line.includes('no sequence number'))).toBe(true)
+    expect((await readOutbox(h.outboxPath))[0].status).toBe('pending')
+    expect((await readOutbox(h.outboxPath))[0].abandonedReason).toBeUndefined()
+    await fire(h.timers[1])
+    expect(h.prompts).toHaveLength(1)
+    expect(textOf(h.prompts[0])).toContain('ended normally')
+    expect((await readOutbox(h.outboxPath))[0].status).toBe('delivered')
   })
 })
 
@@ -675,6 +615,115 @@ describe('deadline 建议值：近 30 条有效样本派活时长的 p95 × 1.2'
     expect(suggestDeadlineSeconds(records.slice(1))).toBe(withinWindow)
     // 不排除那条极值（1 分钟）时 p95 会被拉低——证明 window 真的生效了。
     expect(suggestDeadlineSeconds(records, 31)).not.toBe(withinWindow)
+  })
+})
+
+describe('时序硬约束：新一轮作废旧待投回执（0.20.0）', () => {
+  test('运行中（无 turn/end）不投、不排静默计时器', async () => {
+    const h = harness('running-no-end')
+    await seed(h.ledgerPath)
+    await h.notifier.onEvent({ id: 'sess-1' }, { type: 'turn/start', data: { turn: 1 } })
+    expect(h.timers).toHaveLength(0)
+    expect(h.prompts).toHaveLength(0)
+    expect(h.notifier.pending()).toEqual([])
+    await h.notifier.reconcile()
+    expect(h.prompts).toHaveLength(0)
+  })
+
+  test('静默期内开新一轮：旧待投账当场标 superseded、旧定时器取消，不投旧轮', async () => {
+    const h = harness('supersede-on-turn-start')
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 1)
+    await waitFor(async () => (await readOutbox(h.outboxPath)).some(entry => entry.status === 'pending'), 'the old receipt to be captured')
+    expect(h.timers).toHaveLength(1)
+    await h.notifier.onEvent({ id: 'sess-1' }, { type: 'turn/start', data: { turn: 2 } })
+    expect(h.timers[0].cancelled).toBe(true)
+    expect(h.notifier.pending()).toEqual([])
+    const entries = await readOutbox(h.outboxPath)
+    expect(entries).toHaveLength(1)
+    expect(entries[0].status).toBe('abandoned')
+    expect(entries[0].abandonedReason).toBe('superseded')
+    // 旧定时器即使被强行触发也不投旧轮。
+    await h.timers[0].fn()
+    expect(h.prompts).toHaveLength(0)
+    await h.notifier.reconcile()
+    expect(h.prompts).toHaveLength(0)
+  })
+
+  test('静默期内开新一轮后立即重启：reconcile 不补发旧轮（事件页核对兜底）', async () => {
+    const h = harness('restart-after-new-turn')
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 1)
+    await waitFor(async () => (await readOutbox(h.outboxPath)).some(entry => entry.status === 'pending'), 'the old receipt to be captured')
+    // 新一轮已开跑并结束，但旧进程没来得及在 turn/start 处把旧账标掉就重启了：盘上仍是旧 pending。
+    const again = harness('restart-after-new-turn')
+    again.controller.page = async () => ({
+      records: [
+        { event: { type: 'turn/start', seq: 20, time: 1, data: { turn: 2 } } },
+        { event: { type: 'assistant/message', seq: 21, time: 1, data: { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '第二轮做完了。' }] } } } },
+        { event: { type: 'turn/end', seq: 22, time: 1, data: { turn: 2, reason: { kind: 'completed' } } } },
+      ],
+      hasMore: false,
+    })
+    const report = await again.notifier.reconcile()
+    expect(again.prompts).toHaveLength(0)
+    expect(report.pending).toBe(0)
+    const entries = await readOutbox(h.outboxPath)
+    expect(entries[0].status).toBe('abandoned')
+    expect(entries[0].abandonedReason).toBe('superseded')
+  })
+
+  test('deliver 投递前核对事件页：静默到点时该轮已不是最新结束轮 → 关闭不投旧账', async () => {
+    const h = harness('stale-on-quiet')
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 1)
+    await waitFor(async () => (await readOutbox(h.outboxPath)).some(entry => entry.status === 'pending'), 'the old receipt to be captured')
+    // 静默期内宿主已开了第 2 轮并结束；事件页能读到更新的轮次。
+    h.controller.page = async () => ({
+      records: [
+        { event: { type: 'turn/start', seq: 20, time: 1, data: { turn: 2 } } },
+        { event: { type: 'assistant/message', seq: 21, time: 1, data: { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '第二轮做完了。' }] } } } },
+        { event: { type: 'turn/end', seq: 22, time: 1, data: { turn: 2, reason: { kind: 'completed' } } } },
+      ],
+      hasMore: false,
+    })
+    h.tick(QUIET_WINDOW_MS)
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(0)
+    const entries = await readOutbox(h.outboxPath)
+    expect(entries[0].status).toBe('abandoned')
+    expect(entries[0].abandonedReason).toBe('superseded')
+  })
+
+  test('reconcile 投递前核对事件页：盘上遗留的旧轮账已不是最新结束轮 → 关闭不投', async () => {
+    const h = harness('stale-restart-reconcile')
+    await seed(h.ledgerPath)
+    await writeOutbox(h.outboxPath, [
+      {
+        receiptId: receiptIdOf('sess-1', 10),
+        sessionId: 'sess-1',
+        headSeq: 10,
+        dispatcherSessionId: 'chief-1',
+        turn: 1,
+        endTime: 2_000_000,
+        status: 'pending',
+        attempts: 0,
+        createdAt: 2_000_000,
+      },
+    ])
+    h.controller.page = async () => ({
+      records: [
+        { event: { type: 'turn/start', seq: 20, time: 1, data: { turn: 2 } } },
+        { event: { type: 'turn/end', seq: 22, time: 1, data: { turn: 2, reason: { kind: 'completed' } } } },
+      ],
+      hasMore: false,
+    })
+    const report = await h.notifier.reconcile()
+    expect(h.prompts).toHaveLength(0)
+    expect(report.closed).toBe(1)
+    const entries = await readOutbox(h.outboxPath)
+    expect(entries[0].status).toBe('abandoned')
+    expect(entries[0].abandonedReason).toBe('superseded')
   })
 })
 
@@ -881,7 +930,7 @@ describe('完成回执：落盘与重启补投（receipt outbox）', () => {
     // 去重键认的是终态消息的 seq（不是 endTime：重启重扫拿不到同一个 endTime）。
     expect(captured[0].receiptId).toBe('sess-1@10')
     expect(captured[0].headSeq).toBe(10)
-    expect(captured[0].mark).toBe('[DISPATCH DONE]')
+    expect(captured[0].mark).toBeUndefined()
     expect(captured[0].status).toBe('pending')
     expect(captured[0].attempts).toBe(0)
     expect(captured[0].dispatcherSessionId).toBe('chief-1')
@@ -896,16 +945,20 @@ describe('完成回执：落盘与重启补投（receipt outbox）', () => {
     expect(typeof after[0].deliveredAt).toBe('number')
   })
 
-  test('末条没有终态标记 → 当场记废（abandoned / no-mark）：有出必有回，不留无回执的派送', async () => {
+  test('普通正文无任何标记 → 照常落一条 pending 待投回执（不是 abandoned / no-mark）', async () => {
     const h = harness('outbox-no-mark', { lastText: '改完了，结论是 A。' })
     await seed(h.ledgerPath)
     await endTurn(h.notifier, 1)
-    await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'the no-mark receipt to be recorded')
+    await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'the plain-text receipt to be recorded')
     const recorded = await readOutbox(h.outboxPath)
-    expect(recorded[0].status).toBe('abandoned')
-    expect(recorded[0].abandonedReason).toBe('no-mark')
-    expect(recorded[0].mark).toBe('')
-    expect(h.logs.some(line => line.includes('no terminal mark'))).toBe(true)
+    expect(recorded[0].status).toBe('pending')
+    expect(recorded[0].abandonedReason).toBeUndefined()
+    expect(recorded[0].mark).toBeUndefined()
+    expect(recorded[0].receiptId).toBe('sess-1@10')
+    h.tick(QUIET_WINDOW_MS)
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(1)
+    expect((await readOutbox(h.outboxPath))[0].status).toBe('delivered')
   })
 
   test('非正常收尾 → 当场记一条结局账并投出（delivered，ending=aborted）', async () => {
@@ -922,16 +975,25 @@ describe('完成回执：落盘与重启补投（receipt outbox）', () => {
     expect(textOf(h.prompts[0])).toContain('[DISPATCH ENDED: aborted]')
   })
 
-  test('宿主读不了正文（没有 page）→ 当场记废（abandoned / unreadable）：不留无回执的派送', async () => {
+  test('宿主读不了正文（没有 page）→ 仍落 pending 仅说明回执，不记 abandoned / unreadable', async () => {
     const h = harness('outbox-unreadable', { pageMissing: true })
     await seed(h.ledgerPath)
     await endTurn(h.notifier, 1)
-    await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'the unreadable receipt to be recorded')
+    await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'the textless receipt to be recorded')
     const recorded = await readOutbox(h.outboxPath)
-    expect(recorded[0].status).toBe('abandoned')
-    expect(recorded[0].abandonedReason).toBe('unreadable')
-    expect(recorded[0].mark).toBe('')
+    expect(recorded[0].status).toBe('pending')
+    expect(recorded[0].abandonedReason).toBeUndefined()
+    expect(recorded[0].mark).toBeUndefined()
+    // 读不到正文沿用 captureEnding 先例：headSeq 与去重键取收口时刻 endTime。
+    expect(recorded[0].headSeq).toBe(2_000_000)
+    expect(recorded[0].receiptId).toBe('sess-1@2000000')
     expect(h.logs.some(line => line.includes('cannot read a session'))).toBe(true)
+    h.tick(QUIET_WINDOW_MS)
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(1)
+    expect(textOf(h.prompts[0])).toContain('ended normally')
+    expect(textOf(h.prompts[0])).toContain('sess-1')
+    expect((await readOutbox(h.outboxPath))[0].status).toBe('delivered')
   })
 
   test('投递失败：账上留 pending，按退避排重试；重试再失败累加 attempts、退避升档；成功即销账', async () => {
@@ -1012,7 +1074,7 @@ describe('完成回执：落盘与重启补投（receipt outbox）', () => {
             type: 'assistant/message',
             seq: 20,
             time: 1,
-            data: { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '结论变了，是 B。\n[DISPATCH DONE]' }] } },
+            data: { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '结论变了，是 B。' }] } },
           },
         },
         { event: { type: 'turn/end', seq: 22, time: 1, data: { turn: 2, reason: { kind: 'completed' } } } },
@@ -1033,7 +1095,7 @@ describe('完成回执：落盘与重启补投（receipt outbox）', () => {
     h.tick(QUIET_WINDOW_MS)
     await fire(h.timers[1])
     expect(h.prompts).toHaveLength(1)
-    expect((h.prompts[0].content as { text: string }[])[0].text).toContain('[DISPATCH DONE]')
+    expect((h.prompts[0].content as { text: string }[])[0].text).toContain('结论变了，是 B。')
     const done = await readOutbox(h.outboxPath)
     expect(done.map(item => [item.receiptId, item.status, item.abandonedReason])).toEqual([
       ['sess-1@10', 'abandoned', 'superseded'],
@@ -1068,17 +1130,20 @@ describe('完成回执：落盘与重启补投（receipt outbox）', () => {
     expect(h.timers).toHaveLength(0)
   })
 
-  test('末行写 [NEEDS USER]（兼容别名）→ 照投，回执正文带这个标记', async () => {
+  test('末行写 [NEEDS USER]（旧标记）→ 只当正文原样送达，账上不写 mark', async () => {
     const h = harness('alias-needs-user', { lastText: '这事要你拍板。\n[NEEDS USER]' })
     await seed(h.ledgerPath)
     await endTurn(h.notifier, 1)
     await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'the receipt to be captured')
-    expect((await readOutbox(h.outboxPath))[0].mark).toBe('[NEEDS USER]')
-
+    const recorded = await readOutbox(h.outboxPath)
+    expect(recorded[0].status).toBe('pending')
+    expect(recorded[0].mark).toBeUndefined()
     h.tick(QUIET_WINDOW_MS)
     await fire(h.timers[0])
     expect(h.prompts).toHaveLength(1)
-    expect((h.prompts[0].content as { text: string }[])[0].text).toContain('[NEEDS USER]')
+    const text = textOf(h.prompts[0])
+    expect(text).toContain('这事要你拍板。\n[NEEDS USER]')
+    expect(text.split('\n')[0]).not.toContain('[NEEDS USER]')
   })
 
   // 2026-12-22 用户拍板：deadline watch 整条功能移除。重启 reconcile 只接管 receipt；
@@ -1114,7 +1179,7 @@ describe('完成回执：落盘与重启补投（receipt outbox）', () => {
 
     const report = await h.notifier.reconcile()
     expect(h.prompts).toHaveLength(1)
-    expect((h.prompts[0].content as { text: string }[])[0].text).toContain('[DISPATCH DONE]')
+    expect((h.prompts[0].content as { text: string }[])[0].text).toContain('改完了，结论是 A。')
     expect(report.delivered).toBe(1)
     const entries = await readOutbox(h.outboxPath)
     expect(entries.find(entry => entry.receiptId === 'sess-1@10')?.status).toBe('delivered')
@@ -1409,7 +1474,7 @@ describe('结局回执：不读正文、幂等与补投', () => {
     expect(text).toContain('结局已终')
   })
 
-  test('半成品行：读得到末条文本就带一行；那一行本身是终态标记时不带（防把别人的 [DISPATCH DONE] 读成做完了）', async () => {
+  test('半成品行：读得到末条文本就带一行；旧标记只当正文原样带出，不再据此省略', async () => {
     const partial = harness('ending-partial', { lastText: '改到一半：第三章还没合并。' })
     await seed(partial.ledgerPath)
     await endTurn(partial.notifier, 1, 'interrupted')
@@ -1420,7 +1485,7 @@ describe('结局回执：不读正文、幂等与补投', () => {
     await endTurn(marked.notifier, 1, 'interrupted')
     const text = textOf(marked.prompts[0])
     expect(text).toContain('[DISPATCH ENDED: interrupted]')
-    expect(text).not.toContain('last output (may be partial)')
+    expect(text).toContain('last output (may be partial): [DISPATCH DONE]')
   })
 
   test('派活方在等待期间已读过转录也照投：终态已读免推只对完成回执', async () => {

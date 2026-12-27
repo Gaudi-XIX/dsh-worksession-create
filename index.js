@@ -641,13 +641,6 @@ var MESSAGE_CLIP = 2000;
 var CONCLUSION_LINE_CLIP = 200;
 var MESSAGES_MAX = 200;
 var MESSAGES_DEFAULT = 40;
-var TERMINAL_MARK_INSTRUCTION = "[回执要求] 禁弹窗；最终回复的最后一个非空行只写标记本身：[DISPATCH DONE] 或 [DISPATCH BLOCKED]（派单提示词已指定具体标记时，以它为准）。";
-function withTerminalMarkInstruction(prompt) {
-  return `${prompt}
-
----
-${TERMINAL_MARK_INSTRUCTION}`;
-}
 function pickService(ctx, name) {
   try {
     const direct = ctx?.[name];
@@ -1312,7 +1305,7 @@ async function createSessionIn(ctx, args, opts = {}) {
       requestId: randomUUID(),
       sessionId,
       mode: "queue",
-      content: [{ type: "text", text: withTerminalMarkInstruction(prompt) }]
+      content: [{ type: "text", text: prompt }]
     }, opts.signal ?? AbortSignal.timeout(opts.timeoutMs ?? PROMPT_TIMEOUT_MS));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -1864,30 +1857,7 @@ function stamp(time) {
 var QUIET_WINDOW_MS = 120000;
 var COMPLETED_REASON = "completed";
 var NOTIFY_TIMEOUT_MS = 1e4;
-var TERMINAL_MARKS = ["[DISPATCH DONE]", "[NEEDS USER]", "[DISPATCH BLOCKED]"];
 var LAST_MESSAGE_PAGE = 8;
-var TERMINAL_TRAILING_PUNCT = ".。!！?？,，;；:：";
-function terminalMarkOf(text) {
-  const lines = text.split(/\r?\n/);
-  let last = "";
-  for (let index = lines.length - 1;index >= 0; index -= 1) {
-    const line = lines[index].trim();
-    if (line !== "") {
-      last = line;
-      break;
-    }
-  }
-  if (last === "")
-    return;
-  for (const mark of TERMINAL_MARKS) {
-    if (!last.startsWith(mark))
-      continue;
-    const rest = last.slice(mark.length).trim();
-    if (rest === "" || [...rest].every((char) => TERMINAL_TRAILING_PUNCT.includes(char)))
-      return mark;
-  }
-  return;
-}
 async function lastAssistantReply(controller, sessionId, seq) {
   if (typeof controller.page !== "function") {
     return { error: "this harness has no sessionController.page, so its last assistant message cannot be read" };
@@ -1946,19 +1916,19 @@ var ENDING_SENTENCES = {
   "max-tokens": "the turn ran out of context (max-tokens)",
   [ENDING_UNKNOWN]: "the host reported no reason at all"
 };
-function receiptText(record, sessionId, endTime, mark, turn, reason, conclusion, ending) {
+function receiptText(record, sessionId, endTime, mark = "", turn, reason, conclusion, ending) {
   const title = typeof record?.title === "string" && record.title !== "" ? record.title : "(untitled)";
   const last = `turn ${turn === undefined ? "?" : turn}${reason === undefined ? "" : `, reason: ${reason}`}`;
-  const head = `[Dispatch receipt · ${title}] ${mark} · session ${sessionId} · ended ${stamp(endTime)} (${last})`;
+  const head = `[Dispatch receipt · ${title}]${mark === "" ? "" : ` ${mark}`} · session ${sessionId} · ended ${stamp(endTime)} (${last})`;
   if (ending !== undefined) {
     const kind = clipEndingKind(ending);
     const why = ENDING_SENTENCES[kind] ?? `the host ended the turn with reason "${kind}", which this plugin does not recognize (treated as an abnormal end)`;
     const partialLine = firstContentLine(conclusion);
-    const partial = partialLine === "" || terminalMarkOf(partialLine) !== undefined ? "" : `last output (may be partial): ${clipConclusionLine(partialLine)}`;
+    const partial = partialLine === "" ? "" : `last output (may be partial): ${clipConclusionLine(partialLine)}`;
     const nextSteps = kind === "blocked" ? `这条会话停在等审批或答问：批下来宿主可能自己接着跑，别急着重派；可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。` : `结局已终：这条会话不会自己继续——要续跑用 session_message 续投这个会话，或重新派一次；可用 read_session_transcript 读回该会话的原文（单条最多显示前 ${MESSAGE_CLIP} 字符并标出总长度）。`;
     return [
       head,
-      `This dispatch did not finish: ${why}. No terminal mark was written for it, so nothing here counts as done.`,
+      `This dispatch did not finish: ${why}.`,
       partial,
       nextSteps
     ].filter((line) => line !== "").join(`
@@ -1967,7 +1937,7 @@ function receiptText(record, sessionId, endTime, mark, turn, reason, conclusion,
   const body = (conclusion ?? "").trim();
   if (body === "") {
     return `${head}
-${mark}`;
+This dispatch ended normally, but its last assistant reply could not be read or was empty (session ${sessionId}); use read_session_transcript to check it.`;
   }
   if (body.length > MAX_RECEIPT_BODY_CHARS) {
     return `${head}
@@ -2101,6 +2071,42 @@ function createDispatchNotifier(deps = {}) {
     const lookup = await lookupRecord(sessionId);
     return lookup.found ? lookup.record : undefined;
   }
+  async function turnStillLatest(controller, sessionId, turn, endTime, seq) {
+    if (typeof controller.page !== "function")
+      return true;
+    const at = Number(seq);
+    let page;
+    try {
+      page = await controller.page({ address: { kind: "session", sessionId }, ...Number.isFinite(at) ? { throughSeq: at - 1 } : {}, maxMessages: MESSAGES_MAX }, AbortSignal.timeout(HISTORY_TIMEOUT_MS));
+    } catch (error) {
+      log(`${sessionId}'s event page could not be read (${reasonOf(error)}), so freshness could not be verified.`);
+      return true;
+    }
+    if (page === undefined)
+      return true;
+    let newestTurn;
+    let newestEndTime = 0;
+    for (const raw of page.records ?? []) {
+      const event = raw?.event;
+      if (event === null || typeof event !== "object")
+        continue;
+      if ((event.type === "turn/start" || event.type === "turn/end") && typeof event.data?.turn === "number") {
+        newestTurn = newestTurn === undefined ? event.data.turn : Math.max(newestTurn, event.data.turn);
+      }
+      if (event.type === "turn/end" && typeof event.time === "number") {
+        newestEndTime = Math.max(newestEndTime, event.time);
+      }
+    }
+    if (turn !== undefined && newestTurn !== undefined && newestTurn > turn) {
+      log(`${sessionId} has a newer turn (${newestTurn}) than the receipt's turn (${turn}); the old receipt is closed without delivery.`);
+      return false;
+    }
+    if (newestEndTime > endTime) {
+      log(`${sessionId} already ended a newer turn after ${endTime}; the old receipt is closed without delivery.`);
+      return false;
+    }
+    return true;
+  }
   async function resolveQuietly(controller, sessionId) {
     try {
       return await controller.resolveAgent?.(sessionId);
@@ -2146,6 +2152,14 @@ function createDispatchNotifier(deps = {}) {
     }
     if (!isEnding && notified.has(sessionId))
       return "closed";
+    if (!outboxOff) {
+      try {
+        const entries = await readOutbox(outboxPath);
+        const mine = entries.filter((entry) => entry.sessionId === sessionId && kindOf(entry) === "receipt" && entry.endTime === endTime && (turn === undefined || entry.turn === undefined || entry.turn === turn));
+        if (mine.length > 0 && !mine.some((entry) => entry.status === "pending"))
+          return "closed";
+      } catch {}
+    }
     const record = await recordOf(sessionId);
     if (record === undefined)
       return "pending";
@@ -2176,6 +2190,17 @@ function createDispatchNotifier(deps = {}) {
       return "pending";
     }
     const resolved = await resolveQuietly(controller, sessionId);
+    if (!await turnStillLatest(controller, sessionId, turn, endTime, resolved?.agent?.session?.seq)) {
+      await closeReceiptOfTurn(sessionId, endTime, { status: "abandoned", abandonedReason: "superseded", closedAt: now() });
+      return "closed";
+    }
+    try {
+      const owed = pendingOf(await readOutbox(outboxPath), sessionId);
+      if (owed.some((entry) => kindOf(entry) === "receipt" && entry.endTime > endTime)) {
+        await closeReceiptOfTurn(sessionId, endTime, { status: "abandoned", abandonedReason: "superseded", closedAt: now() });
+        return "closed";
+      }
+    } catch {}
     if (!isEnding) {
       if (resolved?.agent?.status !== "idle") {
         log(`${sessionId} went quiet, but the harness does not report it idle (status=${shortOf(resolved?.agent?.status)}), so no receipt was sent.`);
@@ -2188,24 +2213,12 @@ function createDispatchNotifier(deps = {}) {
       }
     }
     const lastText = await lastAssistantText(controller, sessionId, resolved?.agent?.session?.seq);
-    let mark;
-    let conclusion;
+    const conclusion = "error" in lastText ? undefined : lastText.text;
+    let mark = "";
     if (isEnding) {
       mark = endingMarkOf(endingKind);
-      conclusion = "error" in lastText ? undefined : lastText.text;
-    } else {
-      if ("error" in lastText) {
-        log(`${sessionId} went quiet, but ${lastText.error}; no receipt was sent.`);
-        return "pending";
-      }
-      const found = terminalMarkOf(lastText.text);
-      if (found === undefined) {
-        log(`${sessionId} went quiet, but its last message has no terminal mark; receipt withheld (expected one of ${TERMINAL_MARKS.join(" / ")}).`);
-        await closeReceiptOfTurn(sessionId, endTime, { status: "abandoned", abandonedReason: "superseded", closedAt: now() });
-        return "closed";
-      }
-      mark = found;
-      conclusion = lastText.text;
+    } else if (conclusion === undefined) {
+      log(`${sessionId} went quiet, but ${lastText.error}; sending a textless normal-ending receipt.`);
     }
     if (!isEnding) {
       const targetSeq = Number(resolved?.agent?.session?.seq);
@@ -2317,32 +2330,6 @@ function createDispatchNotifier(deps = {}) {
       endingSent.add(receiptId);
     return "delivered";
   }
-  async function writeClosedReceipt(sessionId, dispatcher, returnTo, terminalKey, endTime, abandonedReason, turn, reason) {
-    const entry = {
-      receiptId: receiptIdOf(sessionId, terminalKey),
-      sessionId,
-      headSeq: terminalKey,
-      dispatcherSessionId: dispatcher,
-      ...returnTo === undefined ? {} : { returnTo },
-      mark: "",
-      ...turn === undefined ? {} : { turn },
-      ...reason === undefined ? {} : { reason },
-      endTime,
-      status: "abandoned",
-      attempts: 0,
-      createdAt: endTime,
-      closedAt: endTime,
-      abandonedReason
-    };
-    try {
-      await mutateOutbox(outboxPath, (entries) => {
-        const kept = closeEntry(entries, sessionId, { status: "abandoned", abandonedReason: "superseded", closedAt: endTime }, { keep: entry.receiptId });
-        return enqueueEntry(kept, entry);
-      }, now());
-    } catch (error) {
-      log(`the closed receipt for ${sessionId} could not be written to the receipt outbox (${reasonOf(error)}).`);
-    }
-  }
   async function capture(sessionId, turn, reason, endTime) {
     if (outboxOff)
       return;
@@ -2353,32 +2340,27 @@ function createDispatchNotifier(deps = {}) {
     if (dispatcher === undefined || dispatcher === "" || dispatcher === sessionId)
       return;
     const controller = deps.controllerOf?.();
-    if (typeof controller?.resolveAgent !== "function" || typeof controller.page !== "function") {
-      log(`${sessionId} finished, but this host cannot read a session's reply; the receipt is written as abandoned (unreadable).`);
-      await writeClosedReceipt(sessionId, dispatcher, record.returnTo, endTime, endTime, "unreadable", turn, reason);
-      return;
-    }
-    const resolved = await resolveQuietly(controller, sessionId);
-    const reply = await lastAssistantReply(controller, sessionId, resolved?.agent?.session?.seq);
-    if ("error" in reply) {
-      log(`${sessionId} finished, but ${reply.error}; the receipt is written as abandoned (unreadable).`);
-      await writeClosedReceipt(sessionId, dispatcher, record.returnTo, endTime, endTime, "unreadable", turn, reason);
-      return;
-    }
-    const mark = terminalMarkOf(reply.text);
-    if (mark === undefined) {
-      log(`${sessionId} finished, but its last message has no terminal mark; the receipt is written as abandoned (no-mark), expected one of ${TERMINAL_MARKS.join(" / ")}.`);
-      await writeClosedReceipt(sessionId, dispatcher, record.returnTo, reply.seq, endTime, "no-mark", turn, reason);
-      return;
+    let terminalKey = endTime;
+    if (typeof controller?.resolveAgent === "function" && typeof controller?.page === "function") {
+      const resolved = await resolveQuietly(controller, sessionId);
+      const reply = await lastAssistantReply(controller, sessionId, resolved?.agent?.session?.seq);
+      if ("error" in reply) {
+        log(`${sessionId} finished, but ${reply.error}; the receipt is recorded as pending with a textless note.`);
+      } else if (reply.text === "") {
+        log(`${sessionId} finished, but its last reply is empty; the receipt is recorded as pending with a textless note.`);
+      } else {
+        terminalKey = reply.seq;
+      }
+    } else {
+      log(`${sessionId} finished, but this host cannot read a session's reply; the receipt is recorded as pending with a textless note.`);
     }
     const entry = {
-      receiptId: receiptIdOf(sessionId, reply.seq),
+      receiptId: receiptIdOf(sessionId, terminalKey),
       sessionId,
-      headSeq: reply.seq,
+      headSeq: terminalKey,
       dispatcherSessionId: dispatcher,
       ...record.dispatcherRef === undefined ? {} : { dispatcherRef: record.dispatcherRef },
       ...record.returnTo === undefined ? {} : { returnTo: record.returnTo },
-      mark,
       ...turn === undefined ? {} : { turn },
       ...reason === undefined ? {} : { reason },
       endTime,
@@ -2389,7 +2371,7 @@ function createDispatchNotifier(deps = {}) {
     try {
       await mutateOutbox(outboxPath, (entries) => {
         const kept = closeEntry(entries, sessionId, { status: "abandoned", abandonedReason: "superseded", closedAt: endTime }, { keep: entry.receiptId });
-        return enqueueEntry(kept, entry);
+        return enqueueEntry(kept.filter((item) => !(item.receiptId === entry.receiptId && item.status !== "pending")), entry);
       }, now());
     } catch (error) {
       log(`the receipt for ${sessionId} could not be written to the receipt outbox (${reasonOf(error)}); it will only be delivered while this host keeps running.`);
@@ -2528,6 +2510,13 @@ function createDispatchNotifier(deps = {}) {
         pending.delete(sessionId);
       }
       notified.delete(sessionId);
+      await serialize(async () => {
+        try {
+          await mutateOutbox(outboxPath, (entries) => entries.map((item) => item.sessionId === sessionId && item.status === "pending" && kindOf(item) === "receipt" ? { ...item, status: "abandoned", abandonedReason: "superseded", closedAt: now() } : item), now());
+        } catch (error) {
+          log(`the pending receipts for ${sessionId} could not be superseded on turn/start (${reasonOf(error)}).`);
+        }
+      });
       return;
     }
     const reason = typeof event?.data?.reason?.kind === "string" ? event.data.reason.kind : undefined;
@@ -4276,7 +4265,7 @@ var CREATE_DESCRIPTION_BASE = [
   "`permission` is also normally omitted. A non-empty `permission` argument wins; otherwise a non-default `permission` in `launch-options.json` is used. When the argument is omitted and the config keeps the built-in default, the plugin requests `danger-full-access` if the host has `commands.execute`; when the host lacks it, no preset is set and the Session runs at the host default, reported in `permissionNote`. A non-empty `permission` argument (even `danger-full-access`) or a non-default config value fails with `host-missing` when the host lacks `commands.execute`. `read-only`, `workspace-write`, and `auto` have their approval policy pinned to `never` after creation and before the prompt; `auto` still has the host auto-review every tool call and requires the approval service. Other modes leave the approval policy alone. The result and ledger record the requested name; the Session record kept by the host is the authority on what actually took effect.",
   "Receipts for this dispatch go to the dispatching Session by default, or to `return_to` when given. `return_to` accepts an explicit `session-…` id; when the optional DSBot identity row (`dsh-worksession-create/dsbot`) is mounted and readable, it also accepts the Bot's id, name, role, alias, or current Session id. `return_to` also becomes the ledger's `dispatcherSessionId` and the target Session consulted for the effort fallback and the agy-provider check. Both completion receipts and abnormal-ending receipts go to that target.",
   "Use it to open a work line in a project. The Session belongs to the user, not to the calling Session.",
-  'When it finishes, that Session must write exactly one terminal mark in its final reply, and there are only two: [DISPATCH DONE] (the whole task is done) or [DISPATCH BLOCKED] (stopped: stuck, cannot continue, or the user must decide something). A turn that ends normally is answered only when that mark is present: with it you get a receipt, without it you get nothing, so a reply with no mark reads as "this round is over, still waiting on work I dispatched". A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) is answered differently: you get an end-of-turn receipt naming that reason, so an abnormal end never reads as "still running". Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. The plugin appends the mark requirement to the prompt automatically, so you do not need to repeat it; if your prompt already names a specific mark, the Session follows yours.'
+  "When a turn ends normally, the plugin sends that Session's last assistant reply back to the receipt target once the Session is quiet (120 seconds with no new turn, status idle, its own child dispatches stopped, and the transcript not already read); no terminal mark is required in the reply. The receipt body is the last assistant reply verbatim (up to 12000 chars); if the reply could not be read or was empty, a short mechanical note naming the Session id is sent instead. A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) gets an end-of-turn receipt naming that reason immediately, without waiting for quiet. Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. A new turn supersedes any pending receipt from an earlier turn."
 ].join(" ");
 function createDescription(presetPrompt) {
   return [CREATE_DESCRIPTION_BASE, presetPrompt].join(`
@@ -4286,7 +4275,7 @@ var MESSAGE_DESCRIPTION = [
   "Send one more message into a Session that already exists, by its session id. No new Session is created.",
   "This is how a dispatch that is already running gets corrected or added to, and how an idle Session is resumed in place without replaying its whole history into a new one.",
   'A running Session gets the message spliced into the turn that is in flight (mode "steer"): the host delivers it at once, so the Session reads it on its next step instead of waiting for the turn to end.',
-  'An idle Session (its turn has finished) always gets the message queued into the same Session (mode "queue"), whether or not its last message carries a terminal mark and whether or not the dispatch ledger still lists it in flight. A terminal mark only says which receipt goes upstream; it never decides whether this Session may be continued.',
+  'An idle Session (its turn has finished) always gets the message queued into the same Session (mode "queue"), whether or not the dispatch ledger still lists it in flight; the receipt mechanism never decides whether this Session may be continued.',
   "The result states the delivery mode actually used and the state the harness reported (running, idle, or unreported); only a running Session is reported as steered.",
   "After sending, end your turn: when the target Session finishes, its terminal receipt arrives by itself, so there is no need to read the transcript just to confirm this message was received.",
   "A session id this harness does not know is refused and nothing is sent; the call reports what it actually did.",

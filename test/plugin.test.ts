@@ -223,14 +223,18 @@ describe('工具文案与实现对齐（构建产物）', () => {
   test('create_session 工具说明只保留参数事实、能力说明与自动回执要求，不预置主控角色或派单流程', async () => {
     const { spec } = load()
     const desc = spec.description
-    // 真实说明仍在：参数、预设、权限、回执与终态标记。
+    // 真实说明仍在：参数、预设、权限、回执；0.20.0 起不要求任何终态标记。
     expect(desc).toContain('Start a new Session in a DSH workspace or an existing working folder you name')
     expect(desc).toContain('`preset` is normally omitted')
     expect(desc).toContain('`permission` is also normally omitted')
     expect(desc).toContain('Both completion receipts and abnormal-ending receipts go to that target')
-    expect(desc).toContain('[DISPATCH DONE]')
-    expect(desc).toContain('[DISPATCH BLOCKED]')
-    expect(desc).toContain('The plugin appends the mark requirement to the prompt automatically')
+    expect(desc).toContain('no terminal mark is required in the reply')
+    expect(desc).toContain('a short mechanical note naming the Session id')
+    expect(desc).toContain('A new turn supersedes any pending receipt from an earlier turn')
+    expect(desc).not.toContain('[DISPATCH DONE]')
+    expect(desc).not.toContain('[DISPATCH BLOCKED]')
+    expect(desc).not.toContain('The plugin appends the mark requirement')
+    expect(desc).not.toContain('must write exactly one terminal mark')
     // 不再携带角色、派单门槛或交付流程指令；源码与重建产物同样干净。
     const forbidden = /主控会话|先自问三句|派会话前|只有主控会话能派|交清单给主控|先别提交|DISPATCH_CHECKLIST|派出去就管到底|值不值得做|谁收口提交|改完→测过→本地 commit|三条不全就别派|只回摘要\+路径/
     expect(desc).not.toMatch(forbidden)
@@ -246,6 +250,8 @@ describe('工具文案与实现对齐（构建产物）', () => {
     expect(spec.description).toContain('The result states the delivery mode actually used and the state the harness reported (running, idle, or unreported); only a running Session is reported as steered.')
     expect(spec.parameters.message.description).toContain('queued back into the same Session for its next turn (mode "queue")')
     expect(spec.parameters.message.description).toContain('If the harness does not report the state, the message is sent with "steer" and the result says the state is unknown.')
+    expect(spec.parameters.message.description).not.toContain('terminal mark')
+    expect(spec.description).not.toContain('terminal mark')
   })
 
   test('README 与构建产物：读回/回执不再承诺取全文/full text，明说读回原文与单条最多显示前 2000 字符及总长度', async () => {
@@ -281,17 +287,16 @@ describe('端到端（构建产物）', () => {
     }
   })
 
-  // A2：构建产物投递时把要求段随 prompt 一起投出去。字面量写死，
-  // 不引 '../src/core' 的常量自证；构建产物漏了这一步就必须变红。
-  const R1_INSTRUCTION = '[回执要求] 禁弹窗；最终回复的最后一个非空行只写标记本身：[DISPATCH DONE] 或 [DISPATCH BLOCKED]（派单提示词已指定具体标记时，以它为准）。'
-
-  test('A2 构建产物投递文本逐字 = 原 prompt 前缀 + 终态标记要求段', async () => {
+  // 0.20.0：构建产物投递时不再追加任何终态标记要求，prompt 原样投出。
+  test('A2 构建产物投递文本逐字 = 原 prompt：不追加分隔线或要求段', async () => {
     const dir = await mkdtemp(join(TMP_ROOT, 'dsc-'))
     try {
       const { spec, calls } = load({ workspaces: [{ id: 'ws-dir', title: '目录工作区', path: dir }] })
       const prompt = '把 XX 做完'
       await spec.execute({ title: 't', prompt, folder: dir })
-      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: `${prompt}\n\n---\n${R1_INSTRUCTION}` }])
+      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: prompt }])
+      expect((calls.prompt[0].content as { text: string }[])[0].text).not.toContain('[回执要求]')
+      expect((calls.prompt[0].content as { text: string }[])[0].text).not.toContain('[DISPATCH DONE]')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
