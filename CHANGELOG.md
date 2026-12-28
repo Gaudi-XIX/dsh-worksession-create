@@ -1,77 +1,66 @@
 # 0.20.0 — 2026-12-28
 
-按已过独立只读审查 r2【通过】的方案正本（`D:\DSBOT\docs\20261228-work-session-return-protocol-plan.md` §二、§二.1–§二.2、§五.1）落地「工作会话零标记、正常收尾自动回交」。本版只改本仓代码、测试、文档与构建产物；未动规则层、配套技能引用、能力库 state.json，未重启宿主，未 push/publish。
+在 0.19.0 的单轮超时提醒之上，0.20.0 取消正常收尾的终态标记门：工作会话正常结束不再需要写任何标记，插件在满足既有静默与复核条件后自动回交该轮最后一条助手正文；异常收尾仍立即发结局回执，读不到或读空的正常收尾也投一条带会话 id 的仅说明回执。四个工具、配置、防呆与回执落盘重试保持不变。
 
 ## 宿主兼容基线
 
-- `engines.dsh` 由 `^0.3.0-rc.2` 改为 `^0.3.0-rc.5`，即要求 DSH ≥0.3.0-rc.5 且 <0.4.0-0；仍 <0.4.0-0，不覆盖 0.4.0-rc.1。
-- `package.json` 只动 `engines.dsh`，版本保持 0.20.0，本次对齐随 0.20.0 一并发布。`README.md` 现行兼容要求同步改为 `^0.3.0-rc.5` 并写明上述范围。
-- 不改运行时逻辑：`src/`、`index.js`、`dist/` 运行时产物无改动（最终树重建逐字节一致、`git diff --name-only` 无运行时产物变化，读数见下）；本次只改 `package.json` 的 `engines.dsh` 与文档。
+- `engines.dsh` 由 `^0.3.0-rc.2` 改为 `^0.3.0-rc.5`：要求 DSH ≥0.3.0-rc.5 且 <0.4.0-0；仍不接受 0.4.0-rc.1 或任何 0.4.x，低于 0.3.0-rc.5 的宿主不在声明范围内。
+- 版本保持 `0.20.0`。宿主兼容基线对齐本身不改运行时逻辑：只调整 `package.json` 的 `engines.dsh` 并同步 `README.md` 的现行兼容要求，依赖、工具入参、配置字段与数据目录均未变。
 
-## 回执：取消正常收尾的终态标记门
+## 回执：正常收尾不再要求终态标记
 
-- **派送不再追加任何要求段。** `create_session` 的 `prompt` 逐字原样投出；删除 `TERMINAL_MARK_INSTRUCTION`、`withTerminalMarkInstruction`、`TERMINAL_MARKS`、`terminalMarkOf`。工具描述与帮助不再要求任何终态标记，README/PRODUCT/package.json description/ABOUT.txt 同批改为无标记自动回交口径。
-- **正常 completed 自动回交。** 仍要过既有门：安静满 120 秒、宿主复核 `idle`、它派出的子会话无 busy、已读免推（`lastReadSeq >= 终态 headSeq`）、台账归属、派单方目标解析、幂等、落盘与退避重试。满足后首行格式改为 `[Dispatch receipt · <title>] · session <sessionId> · ended <时间> (turn N, reason: completed)`，不带模型写的状态标记；正文就是该轮最后一条 assistant 原文（最多 12000 字符，超出截断并附读回指引），插件不解析也不去除正文里的旧标记，旧会话写的 `[DISPATCH DONE]`/`[DISPATCH BLOCKED]`/`[NEEDS USER]` 原样送达，不作为动作依据。
-- **读不到或读空正文仍投仅说明回执。** `capture` 不再把正常收尾记成 `abandoned (no-mark)` 或 `abandoned (unreadable)`，一律落 `pending`；可读时 `headSeq` 与 receiptId 用末条 assistant 的 `seq`，读不到/为空时沿用 `captureEnding` 先例以 `endTime` 作 `headSeq` 与去重键。`deliver` 读不到正文时投一条含会话 id 的机械说明（正常结束但正文不可读或为空），暂读不到按既有退避再试，投成或重试耗尽等明确收口时结清。
-- **异常结局回执保留。** `aborted`/`interrupted`/`error`/`blocked`/`max-tokens`/缺失或未知 reason 仍当场记结局账并投 `[DISPATCH ENDED: <kind>]`，不等静默、不等标记；读不到正文不丢结局，能读到半成品时旧标记也只当正文原样带出。异常首行说明改为 `This dispatch did not finish: ...`（删掉旧的「没有写标记就不算做」句）。
+- **派送提示词原样投出。** `create_session` 不再向 `prompt` 追加回执要求或终态标记要求，工具说明与帮助也不再要求写 `[DISPATCH DONE]`、`[DISPATCH BLOCKED]` 等标记；工作会话在普通正文里说清结果、卡点或要派单方决定的事即可。
+- **正常 completed 自动回交。** 仍需过既有门：安静满 120 秒、宿主复核为 `idle`、它派出的子会话都已停下、回执未被读过也未被新一轮取代、台账归属与派单方目标可解析。满足后自动回交该轮最后一条有文本的助手消息原文（最多 12000 字符，超出截断并附读回指引）。
+- **完成回执不带状态标记。** 首行为 `[Dispatch receipt · <title>] · session <sessionId> · ended <时间> (turn N, reason: completed)`；正文里旧会话写的 `[DISPATCH DONE]`、`[DISPATCH BLOCKED]`、`[NEEDS USER]` 原样送达，插件不解析也不据此改变动作。
+- **读不到或读空正文仍会回执。** 正常收尾但读不到正文或正文为空时，仍投一条含会话 id 的仅说明回执（说明已正常结束但正文不可读或为空），并按既有退避重试，直到投成或明确放弃；不再把这种情况记作废。
+- **异常结局回执保留。** `aborted`、`interrupted`、`error`、`blocked`、`max-tokens` 以及缺失或认不出的结束原因，仍不等静默、不要求标记，当场投 `[DISPATCH ENDED: <kind>]`；读不到正文也不丢结局。异常首行说明为 `This dispatch did not finish: ...`，不再说「没有写标记就不算做」。
 
-## 时序硬约束：新一轮作废旧待投回执
+## 只回交最新一轮
 
-- `turn/start` 同步清内存静默定时器与该会话旧 `pending` receipt 账（标 `abandoned (superseded)`），不新增持久字段或定时器。
-- `deliver` 与 `reconcile` 投递前用账上 `turn`、`endTime` 对照宿主事件页：出现更晚的 `turn/start`/`turn/end`（更新轮在跑或已另记结束轮）时旧账关闭不投；盘上同会话已有更晚 `endTime` 的待投账时旧账也关闭；已收口（delivered/abandoned）的账不会因旧定时器被强行触发而重投。
-- 正常 `capture` 遇到同一 receiptId 的旧账已收口（如上一轮在 turn/start 被标 superseded、新一轮末尾消息序号未变）时，丢掉已收口的同 id 旧条目再写新一轮 `pending`，不会把新一轮欠账误并入旧账。
+- 新一轮 `turn/start` 到达时，上一轮尚未投出的完成回执立即作废（`abandoned (superseded)`），静默计时清零，只交最新一轮。
+- 投递前会核对轮次先后：已有更晚的轮次开始或结束时，旧账不再投出；已投出或已放弃的账不会因旧定时器触发而重投；重启后对账同样只补投仍然有效的待投回执。
+- 同一轮不会重复投递；已收口的旧账不会阻止新一轮重新记账，即使新一轮末尾消息序号未变。
 
-## 台账（outbox）旧记录兼容
+## 旧台账兼容
 
-- `ReceiptEntry.mark` 改为可选，新回执不写 `mark`；旧盘上带 `mark`／`no-mark`／`unreadable`／`not-completed` 的记录照常读取、不损坏、不需手改账；新代码不据旧标记改变动作。`no-mark`、`unreadable`、`not-completed` 保留在类型与旧账中，只用于读历史，不再新增。
+- 回执账不再写 `mark` 字段；旧账里带 `mark`、`no-mark`、`unreadable`、`not-completed` 的记录照常读取、不损坏、无需手改。
+- `no-mark`、`unreadable`、`not-completed` 只用于理解旧账，新回执不再产生这几种值；旧标记只作为正文内容，不决定回执动作。
 
 ## 保持不变
 
-- 台账归属、派单方目标解析（含 DSBot 身份行/`return_to`）、幂等与去重、静默 120 秒、`idle` 复核、无 busy 子会话、已读免推、回执落盘与退避重试（30→60→120→300→600 秒，之后每 600 秒；单条最多 40 次）、`turnTimeoutMinutes` 超时提醒、防呆、四工具参数与 UI 配置快照均不动。
+- 派单方目标解析（含可选 DSBot 身份行与 `return_to`）、台账归属、幂等与去重、静默 120 秒、`idle` 复核、无运行中子会话、已读免推、先落盘再投递、退避重试（30→60→120→300→600 秒，之后每 600 秒；单条最多 40 次）、单轮超时提醒、防呆、四个工具的参数与设置页字段均未变。派活方已不在、被更新结局顶掉、重试耗尽等情况仍记明确放弃原因，不冒充送达。
 
-## 测试与实测读数
+## 验证与边界
 
-- `bun test`（最终树复跑）：退出码 0，**492 pass / 0 fail / 2360 expect() calls / 21 files**（bun 1.3.13），`.tmp` 零残留。相对 0.19.0 的 502 例：删去只测旧标记门的用例，改写并新增 §5.1 必测（无标记普通正文原样回交、旧标记原文送达不作依据、读不到/为空落 pending 仅说明回执并可重试结清、运行中无 turn/end 不投、静默期内开新一轮旧账 superseded+清定时器、开新一轮后立即重启 reconcile 不补发旧轮、deliver/reconcile 事件页核对关闭旧账、异常各 reason 不等静默不等标记、已读免推/派单方消失/子会话忙/重启恢复/同一轮不重投等既有覆盖保留）；`turnTimeoutMinutes`、防呆、四工具参数与 UI 配置快照测试全部保持通过。
-- `bun run build`（bun 1.3.13）：重建 `index.js` **206,602 字节**（sha256 `2609f8b56f7f2dbf4f733361dddf72da36f088ca27ab5ace6b63cb93988b2b09`）、`dist/dsbot.js` **7,196 字节**（sha256 `4303618a5ab933093d1f948a062f881135b7ddbe511b878aebf3302e6fa3bd94`，入口未变故哈希同 0.19.0）。
-- `bun run build:client`：重建 `dist/client.js` **14,681 字节**（sha256 `31e706d19b4a3e97d1e9434d08b7018bf1f946df58ab97f529d9617629ac65e8`，客户端未改故与 0.19.0 相同）。
-- `npm pack --dry-run --json`：退出码 0，未生成 `.tgz`。`filename` `dsh-worksession-create-0.20.0.tgz`，`entryCount` 11，打包大小 **104,366 字节**，解包后 **350,907 字节**；随包 11 个文件：`package.json`、`README.md`、`CHANGELOG.md`、`index.js`、`dist/dsbot.js`、`dist/client.js`、`cordis.patch.yml`、`locale/{zh,en}.json`、`locale/dsbot/{zh,en}.json`，无本机绝对路径、无 `.tmp`、测试或多余文件。`CHANGELOG.md` 自身随包，写入本行会改变打包结果：打包大小已迭代到与本行数字一致；`shasum`／`integrity` 对含本文件的整个 tarball 计算、无法自指写回，记录在 DSBOT 发布说明中。
-- **最终树兼容基线核对。** `bun run build`（bun 1.3.13）退出码 0：重建 `index.js`、`dist/dsbot.js` 与上方读数逐字节一致（206,602 字节 / sha256 `2609f8b56f7f2dbf4f733361dddf72da36f088ca27ab5ace6b63cb93988b2b09`；7,196 字节 / sha256 `4303618a5ab933093d1f948a062f881135b7ddbe511b878aebf3302e6fa3bd94`）；`bun run build:client` 退出码 0：`dist/client.js` 仍为 14,681 字节 / sha256 `31e706d19b4a3e97d1e9434d08b7018bf1f946df58ab97f529d9617629ac65e8`；`git diff --name-only` 无运行时产物变化。三份产物均不含 `engines`、`rc.2`、`rc.5` 字面量，本次只动 `package.json` 的 `engines.dsh` 与文档，`src/`、测试与运行时行为不变。
-- 未验证项：未在真实宿主里重启/热重载或做端到端真实会话触发（本轮禁止重启宿主；当前宿主仍运行 0.19.0 旧插件）。证据为假宿主/构建产物自动化测试与源码、构建哈希核对；生效需用户按既定链路重载插件或重启宿主后观察。
+- `bun test`（最终树）：退出码 0，**492 pass / 0 fail / 2360 expect() calls / 21 files**（bun 1.3.13）。相对 0.19.0 的 502 例，删去只测旧标记门的用例，改写并新增无标记自动回交、仅说明回执、新一轮作废旧账、异常结局等覆盖；`turnTimeoutMinutes`、防呆、四工具参数与 UI 配置快照测试保持通过。
+- 未在真实宿主里重启、热重载或做端到端真实会话触发；证据为假宿主与构建产物的自动化测试、源码与构建产物核对。0.19.0 提醒与 0.20.0 自动回交的实际生效，需用户重载插件或重启宿主后观察。
 
 # 0.19.0 — 2026-12-27
 
-在 0.18.0 的四个会话工具、回执、启动自检与防呆之上，新增「派单对话单轮运行超时提醒」：DSBot 里 Bot 自己的当前会话一轮连续运行超过阈值时，只通过宿主会话通道以 `steer` 插一句提醒，提醒停手、把执行类长活交给工作对话；不自动停、不取消、不改权限、不打断工具调用、不额外调用模型。阈值默认 5 分钟，加进现有插件设置表单与 `launch-options.json`；只盯 Bot 自己的当前会话，不盯工作会话、工作会话的子代理与普通用户会话。旧配置缺新字段按默认 5 读；`0` 或留空关闭。全部改动仍在同一仓，未 push、未打 tag、未 publish，未重启宿主。
+在 0.18.0 的四个会话工具、回执、启动自检与防呆之上，0.19.0 新增「派单对话单轮运行超时提醒」：DSBot 里 Bot 自己的当前会话一轮连续运行超过阈值时，只经宿主会话通道以 `steer` 插一句提醒，提醒停手、把执行类长活交给工作对话；不自动停、不取消、不改权限、不打断工具调用、不额外调用模型。阈值默认 5 分钟，可在插件设置与 `launch-options.json` 中调整；只对 Bot 自己的当前会话生效，不盯工作会话、工作会话的子代理或普通用户会话。
 
 ## 新增：派单对话单轮运行超时提醒
 
-- **对象只认 Bot 自己的当前会话。** 可选 DSBot 身份行 `worksession-identity` 新增 `isCurrentBotSession(sessionId)`：只查状态文件 `bots[*].sessionId`，不认旧 `segments[]`、工作会话、工作会话的子代理或普通用户会话；不写死 Bot 名称或数量（任意数量 Bot 各管各的）。单轮提醒沿用这份身份服务，核心不直接读 Bot 状态、不新建第二套身份。若某个 Bot 当前会话同时出现在本插件派送台账的目标侧，也按工作对话排除。没有安装/启用身份行、没有 DSBot 状态或状态读不出时，提醒静默不触发，其余功能照常；`WorksessionIdentity` 的新方法为可选，旧适配器没有它按 false 处理。
-- **按一轮墙钟计时，同一轮只提醒一次。** 收到 `turn/start` 时记开始，到点触发；重复的同一轮 `turn/start` 不重置计时、不另排。每个在跑的合格 Bot 会话只挂一个一次性 `unref` 计时器；`turn/end` 立即清除计时器并中止在途的提醒等待，下一轮 `turn/start` 重新计满阈值。阈值在每次 `turn/start` 现读配置，UI 改动从下一轮生效。不轮询、不常驻扫描、不写状态账、不额外调用模型。
-- **到点复核。** 触发前再核一次「仍是 Bot 当前会话」且「不在派送台账目标侧」；Bot 当前会话已切走或该会话已入账为工作会话就不投。再用宿主只读的 `sessionController.resolveAgent(sessionId)` 确认目标此刻 `status === 'running'`：报 `idle`、认不出的状态、取不到或查询抛错都不投——宿主 `prompt(mode: 'steer')` 对 idle 会话会开新 turn，提醒不叫醒 idle 会话。派送台账读不出、身份/状态确认失败时宁可不提醒并记一行日志。身份判定前先查缓存过的派送台账，工作会话不必读 Bot 状态文件。
-- **动作只有只读确认 + `controller.prompt(mode: 'steer')`。** 先 `resolveAgent` 确认 `running`，再走现有宿主会话入口，传 `{ requestId: randomUUID(), sessionId, mode: 'steer', content: [{ type: 'text', text }] }` 与 `AbortSignal.timeout(10_000)`（宿主只在入口检查该 signal，不保证入口后 10 秒内返回）；成功按宿主真实契约返回 `{ accepted: true }`，拒收/失败一律抛错。不调用 `cancel` / `stop` / 归档、不写权限、不结束本轮、不打断正在进行的工具调用，也不调用任何 LLM 或摘要服务。宿主把 steer 放到 `next-step`：当前 step 与工具跑完后，原会话在下个 step 读到这句普通消息；插件没有另起模型调用。宿主抛错、到点报非 `running` 或没有 `sessionController.prompt` 时只记一行日志，同一轮不重试、不重复插话；下一轮照常计时。
-- **提醒文案（`N` 取当次阈值，不在文案里写死默认值）。** `[单轮运行超时提醒] 本轮已连续运行超过 N 分钟。派单对话只做判断，不跑长活；如果这是执行类长活，请停手，把它交给工作对话（用 create_session 派发，或用 session_message 续投已有工作会话），不要在本轮继续执行。这只是提醒：不会自动停止或取消本轮，也不打断正在进行的工具调用。`
-- **fiber 清理可回退。** 监听器挂在 Cordis `ctx.on('session/event')`（fiber 卸载自动摘），另用 `ctx.effect`（标签 `dsh-worksession-create: turn timeout reminder`）登记清理：插件卸载/热重载时摘监听器、清空该实例所有计时器、中止在途提醒请求；返回句柄的 `dispose()` 做同一件事，无 `effect` 的极简 ctx 也能显式清理；重复调用幂等。
-- **失败与边界。** 配置读不出或坏 JSON：提醒路径记一行日志、不排计时器、不抛。计时只在内存：宿主重启（含硬杀、崩溃）后正在跑的那一轮不补提醒，也不为它落盘或轮询；重启后新的 `turn/start` 照常计时。阈值按收到 `turn/start` 的时刻起算，事件分发有毫秒级延迟。`turn/end` 先到会同步取消，`fire` 在等待台账/状态后还会再查取消；但宿主 `prompt` 只在入口检查 `signal`，入口之后不再中止——若本轮收尾恰好发生在 `prompt` 已进入、`agent.steer` 尚未执行之间，极端微任务竞态下提醒可能落到刚 `idle` 的 Bot 上，由宿主按原会话起一个新 turn（内容仍只是这条提醒，宿主会照常跑一次模型）。这是 `prompt(mode: 'steer')` 通道本身的窄边界，插件用「到点前查 `running` + 再查取消 + 入口 signal」把窗口压到最小，但无法彻底消除。只有会发 `turn/start` / `turn/end` 的普通会话会被看到。
+- **只认 Bot 自己的当前会话。** 触发对象只认 DSBot 状态里 Bot 当前的会话，不认旧的分段记录、工作会话、工作会话的子代理或普通用户会话，也不写死 Bot 名称或数量；某个 Bot 当前会话若同时是本插件台账里的工作会话，同样不提醒。未启用可选 DSBot 身份行、没有 DSBot 状态或状态读不出时，提醒静默不触发，其余功能照常。
+- **按一轮墙钟计时，同一轮只提醒一次。** 收到 `turn/start` 开始计时，重复的同一轮开始不重置；到点只提醒一次，`turn/end` 立即清除计时，下一轮重新计满阈值。阈值在每轮开始时读取，设置改动从下一轮生效。只挂一次性计时器，不轮询、不常驻扫描、不写状态账、不额外调用模型。
+- **到点先复核再提醒。** 到点会再确认仍是 Bot 当前会话、不在派送台账目标侧，并只读确认该会话此刻仍为 `running`；已切走、已入账为工作会话、报 `idle`、状态认不出、查询失败或取不到时都不投，不把 idle 会话叫醒。身份、台账或状态确认失败时宁可不提醒并记一行日志。
+- **只插一句提醒，不替用户停手。** 确认运行中后，经宿主会话通道以 `steer` 把这句普通消息插到该会话的下一步（当前 step 与工具跑完后由原会话读到）；不取消、不停止、不归档、不改权限、不结束本轮、不打断工具调用，也不调用任何模型或摘要服务。宿主拒收、抛错或能力缺失时只记一行日志，同一轮不重试、不重复插话，下一轮照常计时。
+- **提醒文案（`N` 为当次阈值）**：`[单轮运行超时提醒] 本轮已连续运行超过 N 分钟。派单对话只做判断，不跑长活；如果这是执行类长活，请停手，把它交给工作对话（用 create_session 派发，或用 session_message 续投已有工作会话），不要在本轮继续执行。这只是提醒：不会自动停止或取消本轮，也不打断正在进行的工具调用。`
+- **卸载与重启。** 插件卸载或热重载时清除该实例的所有计时器并中止在途提醒。计时只在内存：宿主重启或崩溃后，正在跑的那一轮不补提醒，也不落盘；重启后新的轮次照常计时。
+- **边界。** 配置读不出或 JSON 损坏时不排计时器、不抛错，只记一行日志。阈值按收到 `turn/start` 的时刻起算，事件分发可能有毫秒级延迟。`turn/end` 先到会同步取消；但宿主提醒入口只在开始时检查取消信号，若本轮收尾恰好发生在提醒已进入、尚未真正插入之间，极端竞态下提醒可能落到刚 `idle` 的 Bot 上，由宿主按原会话起一个新 turn（内容仍只是这条提醒，宿主会照常跑一次模型）。只有会发出 `turn/start` / `turn/end` 的普通会话会被看到。
 
-## 配置、设置表单与兼容
+## 配置、设置与兼容
 
-- **新增第 10 个可改字段 `turnTimeoutMinutes`。** 单位分钟，内置默认 `5`，不从宿主抄；设置表单新增数字框，标签「单轮超时提醒（分钟）」，快照字段为 11 行（10 个可改字段 + 只读 `title`；0.18.0 时是 9 可改 + title，共 10 行）。表单 hint 写明：仅对 Bot 自己的当前会话生效（工作会话、子代理、普通用户会话不提醒）；同一轮连续运行超过阈值只提醒一次，下一轮重新计时；只 steer 插一句提醒，不自动停、不取消、不改权限、不打断工具调用；填 `0` 或留空＝关闭；改动从下一轮开始生效。
-- **取值与校验。** `turnTimeoutMinutes` 接受非负有限数（可小数）或空串 `""`；`0`、空串、纯空白都表示关闭；超过 `35791` 分钟（`setTimeout` 的 2^31-1 ms 上限）拒绝。旧配置缺该字段按 `5` 读；非空字符串（如 `"5"`）、负数、`null`、布尔等错类型一律 `config-invalid`。表单数字框的 `onChange` 交出字符串，由 POST 分支归一：空/纯空白→`""`，数字字符串→number，再交 `validateLaunchConfig` 统一验范围；JSON 调用方也可直接给 number。非法值 400 且一个字节都不写。
-- **模板与回写。** 首次生成的 `launch-options.json` 模板带 `"turnTimeoutMinutes": 5` 与整行注释，说明单位、默认 5、同一轮一次/下一轮重计、只 steer 不自动停、`0` 或留空关闭、改动从下一轮生效。旧文件缺该键时不迁写；只保存其它字段时不补键，回读仍按默认 5 校验通过。第一次在旧文件上保存 `turnTimeoutMinutes` 时会因没有唯一命中行走整份重排并返回 `reordered: true`（界面提示注释可能丢失），这是既有 `rewriteFields` 的边界。GET 回显：显式 0 显示 `0`，缺省/未改显示 `5`，留空保存后显示空。
-- **面板与客户端同步。** `EDITABLE_FIELDS`、字段视图/hint、`sources`、POST 校验、`client/types.ts` 的 `FieldName`/`LaunchView`、`client/config-form.ts` 的 `LABELS` 与数字输入（`type=number`、`min=0`、`step=any`）同批更新；`dist/client.js` 已重建。旧字段与工具入参不变；`deadlineMinutes` 仍是已移除的未知字段，不恢复旧 deadline watch。
-- **产品边界同步。** `PRODUCT.md` 第 3、5 条与 `README.md` 的「不做什么」明确：不盯工作会话、不自动升级或催办工作派单；单轮超时提醒是一次性 `unref` 计时器加一句 steer 提醒的有限后台动作，不是常驻轮询。`package.json` 的 `description`、`ABOUT.txt` 同步补充。
+- **新增可改字段 `turnTimeoutMinutes`。** 单位分钟，内置默认 `5`；设置页新增数字框「单轮超时提醒（分钟）」，提示写明：仅对 Bot 自己的当前会话生效；同一轮只提醒一次，下一轮重新计时；只 `steer` 插一句提醒，不自动停、不取消、不改权限、不打断工具调用；填 `0` 或留空关闭；改动从下一轮生效。设置快照为 11 行（10 个可改字段加只读标题）。
+- **取值与校验。** 接受非负有限数（可小数）或空串 `""`；`0`、空串、纯空白都表示关闭；上限 `35791` 分钟。旧配置缺该字段按默认 `5` 读取；非空字符串（如 `"5"`）、负数、`null`、布尔等错误类型报 `config-invalid`。表单提交的字符串由插件归一为数字或空串后再校验；非法值返回 400，不写入配置。
+- **旧配置与回显。** 首次生成的 `launch-options.json` 模板带 `"turnTimeoutMinutes": 5` 与说明注释；旧文件缺该键时不自动迁写，保存其它字段也不补键，回读仍按默认 5。第一次在旧文件上保存该字段时会整份重排（界面提示注释可能丢失），这是既有配置写回方式的边界。回显：显式 `0` 显示 `0`，缺省或未改显示 `5`，留空保存后显示空。
+- **面板与产品边界。** 插件详情页设置表单、客户端输入与随包客户端同步支持该字段；工具入参与既有字段不变，`deadlineMinutes` 仍是已移除的未知字段，不恢复旧 deadline watch。`PRODUCT.md` 与 `README.md` 的「不做什么」同步明确：不盯工作会话、不自动升级或催办工作派单；提醒是一次性计时器加一句 `steer` 提醒的有限动作，不是常驻轮询。
+- **兼容与升级。** 版本升至 `0.19.0`；旧配置不需要迁移，已有四个工具、回执、台账、防呆与设置页其他字段保持兼容；安装或升级后由用户重载插件或重启宿主加载新代码。
 
-## 文档与发布
+## 验证与边界
 
-- `README.md`：开篇与最小种子补单轮超时提醒；启动配置的模板默认、字段表、设置页（数字框、0/留空关闭、旧配置缺字段、首次保存重排边界）同步；新增「派单对话单轮运行超时提醒」一节，写清对象、计时、到点复核、steer 动作、动态阈值文案、清理、重启丢计时与竞态边界；DSBot 身份解析补 `isCurrentBotSession` 与方法缺失时静默；数据落点表未增环境变量（沿用 `DSH_WORKSESSION_CREATE_LAUNCH_OPTIONS`、`DSH_WORKSESSION_CREATE_LEDGER`、`DSH_BOT_STATE_PATH` 等既有路径）。
-- 安装与升级仍由用户重载插件/重启宿主加载新代码；本包未自行重启宿主。`package.json` 版本升到 `0.19.0`；`index.js`、`dist/dsbot.js`、`dist/client.js` 三份 tracked 构建产物全部由本轮命令重建（本包主入口是仓根 `index.js`，没有 `dist/index.js`）。
-
-## 测试与实测读数
-
-- `bun test`：**502 pass / 0 fail / 2306 expect() calls / 21 files**（bun 1.3.13）。新增 `test/turn-reminder.test.ts` 23 例（假时钟/假计时器/假宿主 + 真配置读取 + 真身份解析；含构建产物 `index.js` 用真实 60ms 短阈值做的接线冒烟）；同步更新 `test/config.test.ts`、`test/panel.test.ts`、`test/client-bundle.test.ts`、`test/dsbot-identity.test.ts`、`test/dsbot-plugin.test.ts`。覆盖：默认 5 分钟/旧配置缺字段、自定义 10 与 2.5 分钟、0/空/纯空白关闭、下一轮现读新阈值；同一轮只提醒一次、重复 turn/start 不重置、下一轮重置、turn/end 清计时器与下一轮重新计满；仅 Bot 当前会话触发、任意数量 Bot、旧 segments/工作会话/子代理/普通用户/台账目标不触发、身份缺失/旧适配器/抛错不触发、到点前切走或入账工作会话复核；到点只读 `resolveAgent` 确认 `running`（`idle`/状态缺失/查询抛错不投）、只访问 `resolveAgent` 与 `prompt` 且 prompt 一次 `mode=steer`、不调用 LLM/不改权限/不取消、宿主抛错同轮不重试下一轮正常、坏配置 fail-open；注入句柄与真实 `setTimeout` 句柄的 `unref`（`hasRef()===false`）、`dispose` 清理与中止在途、`ctx.effect` fiber 清理、无 effect 回退及无 on 安全返回。
-- `bun run build`（bun 1.3.13）：成功重建 `index.js` **206,455 字节**（sha256 `cbdafcff50df919609c601b496e7d22f94199141f2630a68d4aa63f3f08a7da1`）、`dist/dsbot.js` **7,196 字节**（sha256 `4303618a5ab933093d1f948a062f881135b7ddbe511b878aebf3302e6fa3bd94`）。
-- `bun run build:client`：成功重建 `dist/client.js` **14,681 字节**（sha256 `31e706d19b4a3e97d1e9434d08b7018bf1f946df58ab97f529d9617629ac65e8`）。
-- `npm pack --dry-run`：通过。打包大小 101,316 字节，解包后 342,079 字节，随包 11 个文件：`package.json`、`README.md`、`CHANGELOG.md`、`index.js`、`dist/dsbot.js`、`dist/client.js`、`cordis.patch.yml`、`locale/{zh,en}.json`、`locale/dsbot/{zh,en}.json`；无本机绝对路径、无 `.tmp`、测试或多余文件。
-- 未在真实宿主里重启或热重载验证端到端触发（全局规则禁止本执行体自行重启宿主）；本轮证据为宿主安装版源码核查 + 假宿主/构建产物自动化测试；是否生效需用户在合适时机重载插件或重启宿主后观察。
+- `bun test`：**502 pass / 0 fail / 2306 expect() calls / 21 files**（bun 1.3.13）。新增 `test/turn-reminder.test.ts` 23 例，覆盖默认与自定义阈值、`0`/空关闭、下一轮现读新阈值、同一轮只提醒一次、`turn/end` 清除、仅 Bot 当前会话触发、到点 `running` 复核、只 `steer` 不改权限不取消、宿主抛错同轮不重试、坏配置 fail-open、卸载清理与重启丢计时等；配置、面板、客户端、身份解析与插件测试同步通过。
+- 未在真实宿主里重启或热重载验证端到端触发；证据为假宿主与构建产物的自动化测试、源码核对。是否生效需用户在合适时机重载插件或重启宿主后观察。
 
 # 0.18.0 — 2026-12-27
 
