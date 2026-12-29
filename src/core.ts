@@ -86,7 +86,7 @@ export const MESSAGE_CLIP = 2_000
 // MESSAGE_CLIP（2000 字符，超出截断并标出总长度），所以任何读回指针都只承诺「读回原文」，不承诺
 // 能拿到超长消息的完整内容。200 与 MESSAGE_CLIP 不同源，二者不互相推导。
 export const CONCLUSION_LINE_CLIP = 200
-// 一次最多取多少条消息（宿主 page 的 maxMessages）。
+// 一次最多取多少条消息（宿主 events 的 maxMessages）。
 export const MESSAGES_MAX = 200
 export const MESSAGES_DEFAULT = 40
 
@@ -129,7 +129,8 @@ export type HostCtx = {
     selectModel?: (request: { sessionId: string; provider: string; model: string; reasoningEffort?: string }) => Promise<unknown>
     // 读回通道：宿主 0.2.2 有两处生产调用（parts.js:1287、chat-index.js:58），
     // 且都是不带可选链的直接调用 —— 本宿主里它存在。本插件仍按未验处理，缺了就报错。
-    page?: (options: Record<string, unknown>, signal?: AbortSignal) => Promise<SessionPage | undefined>
+    // 方法名：0.4.0-rc.1 起只有 events（入参 SessionPageRequest、返回 SessionEventsPage，与旧 page 同参同返）；0.3 宿主 page 与 events 并存。
+    events?: (options: Record<string, unknown>, signal?: AbortSignal) => Promise<SessionPage | undefined>
   }
   sessionTitle?: { rename?: (session: unknown, title: string) => Promise<unknown> }
   // 原生子代理（可选能力，不进 inject 硬声明）：`dsh-subagent` 的 `subagents` 服务读整棵子代理树，
@@ -282,7 +283,7 @@ export function preflight(ctx: HostCtx): string[] {
 export function preflightRead(ctx: HostCtx): string[] {
   const missing: string[] = []
   if (typeof ctx?.sessionController?.resolveAgent !== 'function') missing.push('sessionController.resolveAgent')
-  if (typeof ctx?.sessionController?.page !== 'function') missing.push('sessionController.page')
+  if (typeof ctx?.sessionController?.events !== 'function') missing.push('sessionController.events')
   return missing
 }
 
@@ -1867,7 +1868,7 @@ export async function readSessionIn(
   const last = clamp(args.last ?? MESSAGES_DEFAULT, 1, MESSAGES_MAX)
   let page: SessionPage | undefined
   try {
-    page = await controller.page?.(
+    page = await controller.events?.(
       { address: { kind: 'session', sessionId }, throughSeq: seq - 1, maxMessages: last },
       opts.signal ?? AbortSignal.timeout(opts.timeoutMs ?? HISTORY_TIMEOUT_MS),
     )
@@ -2143,7 +2144,7 @@ const LAST_MESSAGE_PAGE = 8
 
 /**
  * 回执正文要的那一段：该会话**最后一条** `assistant/message` 的 text 块拼接串。
- * 直接读 `controller.page` 的原始事件、**不走 renderTranscript** —— 后者过 clipText（:912-915），
+ * 直接读 `controller.events` 的原始事件、**不走 renderTranscript** —— 后者过 clipText（:912-915），
  * 会按 MESSAGE_CLIP 截尾，长答复末尾的标记会被截掉（本设计的头号陷阱）。
  * 读不到就返回原因，由 deliver 出声并不投（宁可漏一条，也不投一条假回执）。
  */
@@ -2152,8 +2153,8 @@ async function lastAssistantReply(
   sessionId: string,
   seq: unknown,
 ): Promise<{ text: string; seq: number } | { error: string }> {
-  if (typeof controller.page !== 'function') {
-    return { error: 'this harness has no sessionController.page, so its last assistant message cannot be read' }
+  if (typeof controller.events !== 'function') {
+    return { error: 'this harness has no sessionController.events, so its last assistant message cannot be read' }
   }
   const at = Number(seq)
   if (!Number.isFinite(at)) {
@@ -2162,7 +2163,7 @@ async function lastAssistantReply(
   let page: SessionPage | undefined
   try {
     // 只要末条 assistant 文本：取尾巴上很少几条事件就够，不用整篇转写。
-    page = await controller.page(
+    page = await controller.events(
       { address: { kind: 'session', sessionId }, throughSeq: at - 1, maxMessages: LAST_MESSAGE_PAGE },
       AbortSignal.timeout(HISTORY_TIMEOUT_MS),
     )
@@ -2549,11 +2550,11 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
     endTime: number,
     seq?: unknown,
   ): Promise<boolean> {
-    if (typeof controller.page !== 'function') return true
+    if (typeof controller.events !== 'function') return true
     const at = Number(seq)
     let page: SessionPage | undefined
     try {
-      page = await controller.page(
+      page = await controller.events(
         { address: { kind: 'session', sessionId }, ...(Number.isFinite(at) ? { throughSeq: at - 1 } : {}), maxMessages: MESSAGES_MAX },
         AbortSignal.timeout(HISTORY_TIMEOUT_MS),
       )
@@ -2964,7 +2965,7 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
     if (dispatcher === undefined || dispatcher === '' || dispatcher === sessionId) return
     const controller = deps.controllerOf?.()
     let terminalKey = endTime
-    if (typeof controller?.resolveAgent === 'function' && typeof controller?.page === 'function') {
+    if (typeof controller?.resolveAgent === 'function' && typeof controller?.events === 'function') {
       const resolved = await resolveQuietly(controller, sessionId)
       const reply = await lastAssistantReply(controller, sessionId, resolved?.agent?.session?.seq)
       if ('error' in reply) {

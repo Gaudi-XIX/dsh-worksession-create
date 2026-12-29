@@ -48,7 +48,7 @@ type Scenario = {
    * `null` = 一条带文本的 assistant 消息都没有。
    */
   lastText?: string | null
-  /** 宿主没有 sessionController.page（老宿主 / 假载体）。 */
+  /** 宿主没有 sessionController.events（老宿主 / 假载体）。 */
   pageMissing?: boolean
   /** page 抛错（宿主拒答）。 */
   pageThrows?: boolean
@@ -162,7 +162,7 @@ function harness(name: string, scenario: Scenario = {}) {
       prompts.push(options)
       return true
     },
-    ...(scenario.pageMissing === true ? {} : { page }),
+    ...(scenario.pageMissing === true ? {} : { events: page }),
   }
 
   // 原生子代理（2026-12-29）：照真实宿主形状——`subagents.listDescendants(rootId)` 给扁平行，
@@ -799,7 +799,7 @@ describe('时序硬约束：新一轮作废旧待投回执（0.20.0）', () => {
     await waitFor(async () => (await readOutbox(h.outboxPath)).some(entry => entry.status === 'pending'), 'the old receipt to be captured')
     // 新一轮已开跑并结束，但旧进程没来得及在 turn/start 处把旧账标掉就重启了：盘上仍是旧 pending。
     const again = harness('restart-after-new-turn')
-    again.controller.page = async () => ({
+    again.controller.events = async () => ({
       records: [
         { event: { type: 'turn/start', seq: 20, time: 1, data: { turn: 2 } } },
         { event: { type: 'assistant/message', seq: 21, time: 1, data: { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '第二轮做完了。' }] } } } },
@@ -821,7 +821,7 @@ describe('时序硬约束：新一轮作废旧待投回执（0.20.0）', () => {
     await endTurn(h.notifier, 1)
     await waitFor(async () => (await readOutbox(h.outboxPath)).some(entry => entry.status === 'pending'), 'the old receipt to be captured')
     // 静默期内宿主已开了第 2 轮并结束；事件页能读到更新的轮次。
-    h.controller.page = async () => ({
+    h.controller.events = async () => ({
       records: [
         { event: { type: 'turn/start', seq: 20, time: 1, data: { turn: 2 } } },
         { event: { type: 'assistant/message', seq: 21, time: 1, data: { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '第二轮做完了。' }] } } } },
@@ -853,7 +853,7 @@ describe('时序硬约束：新一轮作废旧待投回执（0.20.0）', () => {
         createdAt: 2_000_000,
       },
     ])
-    h.controller.page = async () => ({
+    h.controller.events = async () => ({
       records: [
         { event: { type: 'turn/start', seq: 20, time: 1, data: { turn: 2 } } },
         { event: { type: 'turn/end', seq: 22, time: 1, data: { turn: 2, reason: { kind: 'completed' } } } },
@@ -1209,7 +1209,7 @@ describe('完成回执：落盘与重启补投（receipt outbox）', () => {
     await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'the first receipt to be captured')
 
     // 第二轮收工：page 读到的是更新一条的末条（seq 20 > 10），旧账该被这一轮取代。
-    h.controller.page = async () => ({
+    h.controller.events = async () => ({
       records: [
         {
           event: {
@@ -1362,8 +1362,8 @@ describe('完成回执：接线', () => {
         prompts.push(options)
         return true
       },
-      // 门四的读回通道（真宿主里是 sessionController.page）。
-      async page() {
+      // 门四的读回通道（真宿主里是 sessionController.events）。
+      async events() {
         return {
           records: [
             {
@@ -1604,7 +1604,7 @@ describe('双实例并发投同一张回执只出一条通知', () => {
 })
 
 describe('结局回执：不读正文、幂等与补投', () => {
-  test('不读正文：宿主给不出 sessionController.page 也照投（结局的事实来自 turn/end）', async () => {
+  test('不读正文：宿主给不出 sessionController.events 也照投（结局的事实来自 turn/end）', async () => {
     const h = harness('ending-nopage', { pageMissing: true })
     await seed(h.ledgerPath)
     await endTurn(h.notifier, 1, 'error')

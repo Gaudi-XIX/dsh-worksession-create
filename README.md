@@ -4,7 +4,7 @@ DSH 里的极简个人 Agent 种子。
 
 装上它，和你对话的那个普通 DSH 会话就是顶层：它用这组工具把上下文隔离的活交给工作会话，自己决定什么时候自己答、什么时候派出去、怎么拆、要不要追问、怎么验收、最后怎么回你。插件给四个会话工具——`create_session` 派发、`session_message` 续投、`read_session_transcript` 读回、`list_dispatched_sessions` 看台账；工作收尾时由回执机制送回结局：异常收尾立即发结局回执；正常收尾不要求任何终态标记，安静满 120 秒并通过 `idle`、子派单检查（含 `create_session` 派出的工作会话与 `subagent` 工具派出的整棵原生子代理树）后自动回交最后一条助手正文（已读免推），读不到或为空时投一条带会话 id 的仅说明回执；回执尽力送达，可能因放弃原因无法补投。在 DSBot 里，它还盯着派单对话（Bot 自己的当前会话）的单轮运行时长：超过可设置的阈值（默认 5 分钟）时只通过宿主 steer 插一句提醒，不自动停、不取消、不盯工作会话。插件不预装组织、角色、人格、记忆、日程、规划或工作流；路由、分工与工作习惯由 AI 在真实使用里自己长出来。
 
-它不是多 Agent 工厂、角色框架或工作流模板，也不要求 DSBot。产品原则见同目录 [PRODUCT.md](PRODUCT.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
+它不是多 Agent 工厂、角色框架或工作流模板，也不要求 DSBot。产品原则见同目录 [PRODUCT.md](PRODUCT.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)，可选通用派单纪律见 [docs/dispatch-discipline.md](docs/dispatch-discipline.md)。
 
 ## 最小种子：只补「把活送出去并收回」这一段
 

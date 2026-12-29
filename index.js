@@ -633,8 +633,11 @@ function declaredNamesOf(doc) {
 
 // src/core.ts
 var WORKSESSION_IDENTITY_SERVICE = "worksession-identity";
+var SUBAGENTS_SERVICE = "subagents";
+var AGENTS_SERVICE = "agents";
 var PROMPT_TIMEOUT_MS = 30000;
 var HISTORY_TIMEOUT_MS = 20000;
+var SUBAGENT_LIST_TIMEOUT_MS = 20000;
 var SESSION_OPTION_TIMEOUT_MS = 1e4;
 var MESSAGE_TIMEOUT_MS = 1e4;
 var MESSAGE_CLIP = 2000;
@@ -665,7 +668,9 @@ function resolveServices(ctx) {
     approval: pickService(ctx, "approval"),
     permissionPresets: pickService(ctx, "permissionPresets"),
     agentTeams: pickService(ctx, "agentTeams"),
-    agentDefaultModel: pickService(ctx, "agentDefaultModel")
+    agentDefaultModel: pickService(ctx, "agentDefaultModel"),
+    subagents: pickService(ctx, SUBAGENTS_SERVICE),
+    agents: pickService(ctx, AGENTS_SERVICE)
   };
 }
 function safeGet(ctx, name) {
@@ -709,8 +714,8 @@ function preflightRead(ctx) {
   const missing = [];
   if (typeof ctx?.sessionController?.resolveAgent !== "function")
     missing.push("sessionController.resolveAgent");
-  if (typeof ctx?.sessionController?.page !== "function")
-    missing.push("sessionController.page");
+  if (typeof ctx?.sessionController?.events !== "function")
+    missing.push("sessionController.events");
   return missing;
 }
 function preflightOptions(ctx) {
@@ -1726,7 +1731,7 @@ async function readSessionIn(ctx, args = {}, opts = {}) {
   const last = clamp(args.last ?? MESSAGES_DEFAULT, 1, MESSAGES_MAX);
   let page;
   try {
-    page = await controller.page?.({ address: { kind: "session", sessionId }, throughSeq: seq - 1, maxMessages: last }, opts.signal ?? AbortSignal.timeout(opts.timeoutMs ?? HISTORY_TIMEOUT_MS));
+    page = await controller.events?.({ address: { kind: "session", sessionId }, throughSeq: seq - 1, maxMessages: last }, opts.signal ?? AbortSignal.timeout(opts.timeoutMs ?? HISTORY_TIMEOUT_MS));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new SessionCreateError("read-failed", `the harness would not give Session "${sessionId}" back (${reason}).`);
@@ -1859,8 +1864,8 @@ var COMPLETED_REASON = "completed";
 var NOTIFY_TIMEOUT_MS = 1e4;
 var LAST_MESSAGE_PAGE = 8;
 async function lastAssistantReply(controller, sessionId, seq) {
-  if (typeof controller.page !== "function") {
-    return { error: "this harness has no sessionController.page, so its last assistant message cannot be read" };
+  if (typeof controller.events !== "function") {
+    return { error: "this harness has no sessionController.events, so its last assistant message cannot be read" };
   }
   const at = Number(seq);
   if (!Number.isFinite(at)) {
@@ -1868,7 +1873,7 @@ async function lastAssistantReply(controller, sessionId, seq) {
   }
   let page;
   try {
-    page = await controller.page({ address: { kind: "session", sessionId }, throughSeq: at - 1, maxMessages: LAST_MESSAGE_PAGE }, AbortSignal.timeout(HISTORY_TIMEOUT_MS));
+    page = await controller.events({ address: { kind: "session", sessionId }, throughSeq: at - 1, maxMessages: LAST_MESSAGE_PAGE }, AbortSignal.timeout(HISTORY_TIMEOUT_MS));
   } catch (error) {
     return { error: `its last assistant message could not be read (${reasonOf(error)})` };
   }
@@ -2072,12 +2077,12 @@ function createDispatchNotifier(deps = {}) {
     return lookup.found ? lookup.record : undefined;
   }
   async function turnStillLatest(controller, sessionId, turn, endTime, seq) {
-    if (typeof controller.page !== "function")
+    if (typeof controller.events !== "function")
       return true;
     const at = Number(seq);
     let page;
     try {
-      page = await controller.page({ address: { kind: "session", sessionId }, ...Number.isFinite(at) ? { throughSeq: at - 1 } : {}, maxMessages: MESSAGES_MAX }, AbortSignal.timeout(HISTORY_TIMEOUT_MS));
+      page = await controller.events({ address: { kind: "session", sessionId }, ...Number.isFinite(at) ? { throughSeq: at - 1 } : {}, maxMessages: MESSAGES_MAX }, AbortSignal.timeout(HISTORY_TIMEOUT_MS));
     } catch (error) {
       log(`${sessionId}'s event page could not be read (${reasonOf(error)}), so freshness could not be verified.`);
       return true;
@@ -2131,6 +2136,48 @@ function createDispatchNotifier(deps = {}) {
         return child.sessionId;
     }
     return;
+  }
+  async function subagentGate(sessionId) {
+    const service = deps.subagentsOf?.();
+    if (service === undefined || typeof service.listDescendants !== "function")
+      return { state: "absent" };
+    let rows;
+    try {
+      rows = await service.listDescendants(sessionId, AbortSignal.timeout(SUBAGENT_LIST_TIMEOUT_MS));
+    } catch (error) {
+      return { state: "unreadable", detail: `its native subagent tree could not be read (${reasonOf(error)})` };
+    }
+    if (!Array.isArray(rows)) {
+      return { state: "unreadable", detail: "its native subagent tree could not be read (the host returned no list)" };
+    }
+    const agents = deps.agentsOf?.();
+    for (const raw of rows) {
+      if (raw === null || typeof raw !== "object")
+        continue;
+      const row = raw;
+      if (row.kind === "diagnostic") {
+        const reason = typeof row.reason === "string" && row.reason !== "" ? row.reason : "unknown";
+        return { state: "unreadable", detail: `one branch of its native subagent tree could not be read (${reason})` };
+      }
+      if (row.kind !== "child")
+        continue;
+      const id = row.id;
+      if (typeof id !== "string" || id === "") {
+        return { state: "unreadable", detail: "its native subagent tree has a member without a Session id" };
+      }
+      if (agents === undefined || typeof agents.get !== "function") {
+        return { state: "unreadable", detail: "this host has no agents registry, so its native subagents cannot be checked for running" };
+      }
+      let status;
+      try {
+        status = agents.get(id)?.status;
+      } catch (error) {
+        return { state: "unreadable", detail: `the status of its native subagent ${id} could not be read (${reasonOf(error)})` };
+      }
+      if (status === "running")
+        return { state: "busy", id };
+    }
+    return { state: "clear" };
   }
   async function deliver(sessionId, endTime, turn, reason, ending, endingWritten = true) {
     const endingKind = ending === undefined ? undefined : clipEndingKind(ending);
@@ -2209,6 +2256,15 @@ function createDispatchNotifier(deps = {}) {
       const waitingOn = await firstBusyChild(sessionId, controller);
       if (waitingOn !== undefined) {
         log(`${sessionId} went quiet, but the Session it dispatched (${waitingOn}) is not idle, so it is waiting rather than finished; no receipt was sent.`);
+        return "pending";
+      }
+      const native = await subagentGate(sessionId);
+      if (native.state === "busy") {
+        log(`${sessionId} went quiet, but its native subagent (${native.id}) is still running, so it is waiting rather than finished; no receipt was sent.`);
+        return "pending";
+      }
+      if (native.state === "unreadable") {
+        log(`${sessionId} went quiet, but ${native.detail}; no receipt was sent, because a running descendant would make this a false completion.`);
         return "pending";
       }
     }
@@ -2341,7 +2397,7 @@ function createDispatchNotifier(deps = {}) {
       return;
     const controller = deps.controllerOf?.();
     let terminalKey = endTime;
-    if (typeof controller?.resolveAgent === "function" && typeof controller?.page === "function") {
+    if (typeof controller?.resolveAgent === "function" && typeof controller?.events === "function") {
       const resolved = await resolveQuietly(controller, sessionId);
       const reply = await lastAssistantReply(controller, sessionId, resolved?.agent?.session?.seq);
       if ("error" in reply) {
@@ -2580,6 +2636,8 @@ function installDispatchNotify(ctx, opts = {}) {
   const notifier = createDispatchNotifier({
     ...opts,
     controllerOf: () => resolveServices(ctx).sessionController,
+    subagentsOf: () => resolveServices(ctx).subagents,
+    agentsOf: () => resolveServices(ctx).agents,
     identityOf: () => ctx.get?.(WORKSESSION_IDENTITY_SERVICE)
   });
   on.call(ctx, "session/event", (session, event) => {
@@ -2829,6 +2887,7 @@ var SCHEDULE_GUARD_KIND = "IN_FLIGHT_SCHEDULE_TIMER";
 var NON_WORK_BACKGROUND_KIND = "NON_WORK_BACKGROUND_TASK";
 var NON_WORK_TERMINAL_KIND = "NON_WORK_TERMINAL";
 var NON_WORK_FOREGROUND_SLEEP_KIND = "NON_WORK_FOREGROUND_SLEEP";
+var NON_WORK_JOB_STOP_TIMEOUT_MS = 5000;
 var SLEEP_UNIT_SECONDS = { "": 1, s: 1, m: 60, h: 3600, d: 86400 };
 function parseGnuSleepToken(token) {
   const m = /^([0-9]*\.?[0-9]+)([smhd]?)$/i.exec(token.trim());
@@ -2966,7 +3025,6 @@ async function targetRunning(ctx, sessionId) {
     return false;
   }
 }
-var SUBAGENTS_SERVICE = "subagents";
 function subagentsOf(ctx) {
   try {
     const direct = ctx?.[SUBAGENTS_SERVICE];
@@ -3117,6 +3175,35 @@ function nonWorkSleepRefusal(hit, thresholdSeconds) {
   const seconds = Number.isInteger(hit.seconds) ? String(hit.seconds) : hit.seconds.toFixed(1);
   return `工具调用被拦下：当前会话不是工作对话，而这条命令会在前台等待 ${seconds} 秒（≥${thresholdSeconds} 秒），只会空占当前这一轮；` + "可以改为：① 缩短等待，或拆成几步分别执行；" + "② 本机长任务交给工作对话，用 run_in_background 启动后再用 job_output({wait:true}) 收口。命令没有执行。";
 }
+function nonWorkPromotedRefusal() {
+  return "工具调用被拦下：当前会话不是工作对话，前台命令超时后不能转成后台任务（promoted）；" + "该后台任务已终止，并按前台超时处理。可以改为：缩短等待，或把长任务交给工作对话用 run_in_background 启动后再用 job_output({wait:true}) 取输出。本次调用没有留下后台任务。";
+}
+function jobsOf(ctx) {
+  try {
+    const direct = ctx?.jobs;
+    if (direct !== undefined && direct !== null)
+      return direct;
+  } catch {}
+  try {
+    return ctx.get?.("jobs");
+  } catch {
+    return;
+  }
+}
+async function stopNonWorkJob(ctx, jobId, owner) {
+  const jobs = jobsOf(ctx);
+  if (jobs === undefined)
+    return;
+  try {
+    jobs.kill?.(jobId, owner, "non-work session cannot keep a background job");
+  } catch {}
+  try {
+    await jobs.wait?.(jobId, NON_WORK_JOB_STOP_TIMEOUT_MS, owner);
+  } catch {}
+  try {
+    jobs.remove?.(jobId, owner);
+  } catch {}
+}
 function readThrottleNotice(target) {
   return `工具调用被拦下：目标会话 ${target} 仍在运行、这一单还没收到终态回执，且 10 分钟内已经读过一次；` + "回执会在它跑完时自动到达，可以改为：结束本轮等回执；确实还要再读时，用 read_session_transcript 并带上 full: true——full 只绕过在途限流，不改变返回条数或截断；要更多内容请用更大的 last（1..200）。";
 }
@@ -3131,6 +3218,7 @@ function installToolGuards(ctx, deps = {}) {
   const threshold = deps.sleepThresholdSeconds ?? MIN_FOREGROUND_SLEEP_SECONDS;
   const throttle = deps.throttle ?? new ReadThrottle(deps.readWindowMs ?? READ_THROTTLE_WINDOW_MS, now);
   const ledgerOpts = { ledgerPath: deps.ledgerPath };
+  const workViews = new WeakMap;
   const GUARDED_TOOLS = new Set([
     ...SHELL_TOOLS,
     ...TERMINAL_TOOLS,
@@ -3159,9 +3247,11 @@ function installToolGuards(ctx, deps = {}) {
       }
       if (SHELL_TOOLS.has(toolName)) {
         const args = isRecord(exec.arguments) ? exec.arguments : {};
+        const view = await workSessionViewOf(ctx, exec, ledgerOpts);
+        if (isRecord(exec))
+          workViews.set(exec, view.isWorkSession);
         if (args.run_in_background === true) {
-          const view2 = await workSessionViewOf(ctx, exec, ledgerOpts);
-          if (view2.isWorkSession)
+          if (view.isWorkSession)
             return next();
           const denial2 = {
             kind: "deny",
@@ -3177,7 +3267,6 @@ function installToolGuards(ctx, deps = {}) {
         const hit = findLongSleep(args.command, threshold);
         if (hit === undefined)
           return next();
-        const view = await workSessionViewOf(ctx, exec, ledgerOpts);
         if (view.isWorkSession)
           return next();
         const denial = {
@@ -3249,6 +3338,50 @@ function installToolGuards(ctx, deps = {}) {
     } catch {
       return next();
     }
+  });
+  const onPost = ctx.on;
+  if (typeof onPost !== "function")
+    return;
+  onPost.call(ctx, "tools/post-execute", async (exec, result, next) => {
+    let denial;
+    try {
+      const toolName = typeof exec?.name === "string" ? exec.name : "";
+      if (!SHELL_TOOLS.has(toolName))
+        return next();
+      if (!isRecord(result) || result.isError === true)
+        return next();
+      const value = isRecord(result.value) ? result.value : undefined;
+      const kind = value === undefined || typeof value.kind !== "string" ? "" : value.kind;
+      if (kind !== "promoted" && kind !== "background")
+        return next();
+      const caller = dispatcherSessionOf(exec);
+      if (caller === undefined)
+        return next();
+      const cached = isRecord(exec) ? workViews.get(exec) : undefined;
+      const isWorkSession = cached ?? (await workSessionViewOf(ctx, exec, ledgerOpts)).isWorkSession;
+      if (isWorkSession)
+        return next();
+      const agentId = exec.agent?.id;
+      const owner = typeof agentId === "string" && agentId.trim() !== "" ? agentId.trim() : caller;
+      const rawJobId = value === undefined ? undefined : value.jobId;
+      const jobId = typeof rawJobId === "string" && rawJobId.trim() !== "" ? rawJobId.trim() : undefined;
+      if (jobId !== undefined)
+        await stopNonWorkJob(ctx, jobId, owner);
+      denial = {
+        kind: "block",
+        feedback: [{ type: "text", text: kind === "background" ? nonWorkBackgroundRefusal() : nonWorkPromotedRefusal() }],
+        info: {
+          name: NON_WORK_BACKGROUND_KIND,
+          code: NON_WORK_BACKGROUND_KIND,
+          tool: toolName,
+          resultKind: kind,
+          ...jobId === undefined ? {} : { jobId }
+        }
+      };
+    } catch {
+      return next();
+    }
+    return denial ?? next();
   });
 }
 
@@ -4265,7 +4398,9 @@ var CREATE_DESCRIPTION_BASE = [
   "`permission` is also normally omitted. A non-empty `permission` argument wins; otherwise a non-default `permission` in `launch-options.json` is used. When the argument is omitted and the config keeps the built-in default, the plugin requests `danger-full-access` if the host has `commands.execute`; when the host lacks it, no preset is set and the Session runs at the host default, reported in `permissionNote`. A non-empty `permission` argument (even `danger-full-access`) or a non-default config value fails with `host-missing` when the host lacks `commands.execute`. `read-only`, `workspace-write`, and `auto` have their approval policy pinned to `never` after creation and before the prompt; `auto` still has the host auto-review every tool call and requires the approval service. Other modes leave the approval policy alone. The result and ledger record the requested name; the Session record kept by the host is the authority on what actually took effect.",
   "Receipts for this dispatch go to the dispatching Session by default, or to `return_to` when given. `return_to` accepts an explicit `session-…` id; when the optional DSBot identity row (`dsh-worksession-create/dsbot`) is mounted and readable, it also accepts the Bot's id, name, role, alias, or current Session id. `return_to` also becomes the ledger's `dispatcherSessionId` and the target Session consulted for the effort fallback and the agy-provider check. Both completion receipts and abnormal-ending receipts go to that target.",
   "Use it to open a work line in a project. The Session belongs to the user, not to the calling Session.",
-  "When a turn ends normally, the plugin sends that Session's last assistant reply back to the receipt target once the Session is quiet (120 seconds with no new turn, status idle, its own child dispatches stopped, and the transcript not already read); no terminal mark is required in the reply. The receipt body is the last assistant reply verbatim (up to 12000 chars); if the reply could not be read or was empty, a short mechanical note naming the Session id is sent instead. A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) gets an end-of-turn receipt naming that reason immediately, without waiting for quiet. Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. A new turn supersedes any pending receipt from an earlier turn."
+  "When a turn ends normally, the plugin sends that Session's last assistant reply back to the receipt target once the Session is quiet (120 seconds with no new turn, status idle, its own child dispatches (the Sessions it dispatched and any native `subagent` descendants, nested ones included) stopped, and the transcript not already read); no terminal mark is required in the reply. The receipt body is the last assistant reply verbatim (up to 12000 chars); if the reply could not be read or was empty, a short mechanical note naming the Session id is sent instead. A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) gets an end-of-turn receipt naming that reason immediately, without waiting for quiet. Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. A new turn supersedes any pending receipt from an earlier turn.",
+  "After dispatching, end your turn and wait for the receipt instead of polling read_session_transcript or list_dispatched_sessions in the same turn.",
+  "A receipt only means the Session stopped, not that the work passed review; read its reply and evidence, resume the same Session with session_message instead of opening a new one, and prefer file paths over pasting long bodies in prompts and receipts."
 ].join(" ");
 function createDescription(presetPrompt) {
   return [CREATE_DESCRIPTION_BASE, presetPrompt].join(`

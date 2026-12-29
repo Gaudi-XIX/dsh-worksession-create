@@ -78,8 +78,8 @@ function fakeCtx(options: {
   selectModelThrows?: Error
   /** 宿主 agentTeams 服务；不给就是「没有该服务」 */
   agentTeams?: { setEnabled?: (agent: unknown, enabled: boolean) => Promise<unknown> }
-  /** sessionController.page 的假实现（测末条 assistant 文本 / fail-closed）；不传就完全没有 page */
-  page?: (args: unknown, signal?: AbortSignal) => SessionPage
+  /** sessionController.events 的假实现（测末条 assistant 文本 / fail-closed）；不传就完全没有 events */
+  events?: (args: unknown, signal?: AbortSignal) => SessionPage
   /** 给 resolveAgent 返回值的 agent.session 补一个有限 seq，供读末条文本用 */
   sessionSeq?: number
 } = {}) {
@@ -135,7 +135,7 @@ function fakeCtx(options: {
         }
         return resolved as never
       },
-      ...(options.page === undefined ? {} : { page: options.page }),
+      ...(options.events === undefined ? {} : { events: options.events }),
       ...(options.noSelectModel
         ? {}
         : {
@@ -1504,7 +1504,7 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
     const { ctx, calls } = fakeCtx({
       resolveAgent: () => idleAgent(sessionId),
       sessionSeq: 10,
-      page: () => pageOf('还在查，未收口'),
+      events: () => pageOf('还在查，未收口'),
     })
     const result = await messageSessionIn(ctx, { sessionId, message }, opts)
     expect(result.mode).toBe('queue')
@@ -1520,7 +1520,7 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
     const { ctx, calls } = fakeCtx({
       resolveAgent: () => idleAgent(sessionId),
       sessionSeq: 10,
-      page: () => pageOf('[DISPATCH DONE]。'),
+      events: () => pageOf('[DISPATCH DONE]。'),
     })
     const result = await messageSessionIn(ctx, { sessionId, message: '继续调研第二阶段' }, opts)
     expect(result.mode).toBe('queue')
@@ -1535,7 +1535,7 @@ describe('补话分流：running 走 steer；idle 一律 queue 续投同一会�
     const { ctx, calls } = fakeCtx({
       resolveAgent: () => idleAgent(sessionId),
       sessionSeq: 10,
-      page: () => pageOf('已完成上一轮'),
+      events: () => pageOf('已完成上一轮'),
     })
     const result = await messageSessionIn(ctx, { sessionId, message: '追问一个技术细节' }, opts)
     expect(result.mode).toBe('queue')

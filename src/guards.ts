@@ -45,6 +45,8 @@ export const NON_WORK_BACKGROUND_KIND = 'NON_WORK_BACKGROUND_TASK'
 export const NON_WORK_TERMINAL_KIND = 'NON_WORK_TERMINAL'
 /** 非工作会话前台长等待。原先叫 `IN_FLIGHT_FOREGROUND_SLEEP`，前提已撤掉，故改名。 */
 export const NON_WORK_FOREGROUND_SLEEP_KIND = 'NON_WORK_FOREGROUND_SLEEP'
+/** 非工作会话的 promoted/background 结果要终止并移除 job 时，等待结算的上限。 */
+export const NON_WORK_JOB_STOP_TIMEOUT_MS = 5_000
 
 // ---------------------------------------------------------------------------
 // ① 前台长 sleep 识别（GNU `sleep` 与 PowerShell `Start-Sleep`，含复合命令）
@@ -217,6 +219,19 @@ type PreExecuteExec = {
 }
 type PreExecuteNext = () => unknown
 type DenyResult = { kind: 'deny'; reason: string; info?: Record<string, unknown> }
+type PostExecuteExec = {
+  name?: unknown
+  agent?: { id?: unknown; session?: { id?: unknown } }
+}
+type PostExecuteResult = { isError?: unknown; value?: unknown }
+type PostExecuteNext = () => unknown
+type PostDenyResult = { kind: 'block'; feedback: { type: 'text'; text: string }[]; info?: Record<string, unknown> }
+/** 宿主 `ctx.jobs` 的只读/终止面；缺服务时按没有 job 可处理。 */
+type JobsService = {
+  kill?: (id: string, caller?: string, reason?: string) => unknown
+  wait?: (id: string, timeoutMs: number, caller?: string) => Promise<unknown>
+  remove?: (id: string, caller?: string) => void
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -460,6 +475,50 @@ function nonWorkSleepRefusal(hit: SleepHit, thresholdSeconds: number): string {
   )
 }
 
+/** 非工作会话的前台命令超时后被工具自动转成后台：拦结果、终止 job，不留下后台任务。 */
+function nonWorkPromotedRefusal(): string {
+  return (
+    '工具调用被拦下：当前会话不是工作对话，前台命令超时后不能转成后台任务（promoted）；' +
+    '该后台任务已终止，并按前台超时处理。可以改为：缩短等待，或把长任务交给工作对话用 run_in_background 启动后再用 job_output({wait:true}) 取输出。本次调用没有留下后台任务。'
+  )
+}
+
+/** 取宿主 job 注册表：直接属性或 ctx.get 都试，取不到就按没有可终止的 job。 */
+function jobsOf(ctx: HostCtx): JobsService | undefined {
+  try {
+    const direct = (ctx as unknown as Record<string, unknown> | undefined)?.jobs
+    if (direct !== undefined && direct !== null) return direct as JobsService
+  } catch {
+    /* 未 inject 的服务直接访问可能抛错，改走 ctx.get */
+  }
+  try {
+    return ctx.get?.('jobs') as JobsService | undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 非工作会话的 promoted/background job：先 kill、再以 live wait 收结算（避免 tool-jobs 通知），最后移除记录。 */
+async function stopNonWorkJob(ctx: HostCtx, jobId: string, owner: string | undefined): Promise<void> {
+  const jobs = jobsOf(ctx)
+  if (jobs === undefined) return
+  try {
+    jobs.kill?.(jobId, owner, 'non-work session cannot keep a background job')
+  } catch {
+    /* 已经结束的 job 不需要再 kill */
+  }
+  try {
+    await jobs.wait?.(jobId, NON_WORK_JOB_STOP_TIMEOUT_MS, owner)
+  } catch {
+    /* 未知/已移除的 job 没有可等待的结算 */
+  }
+  try {
+    jobs.remove?.(jobId, owner)
+  } catch {
+    /* 仍 live 或已移除：保留原结果由 block 文案兜底 */
+  }
+}
+
 function readThrottleNotice(target: string): string {
   return (
     `工具调用被拦下：目标会话 ${target} 仍在运行、这一单还没收到终态回执，且 10 分钟内已经读过一次；` +
@@ -485,6 +544,9 @@ export function installToolGuards(ctx: HostCtx, deps: GuardDeps = {}): void {
   const threshold = deps.sleepThresholdSeconds ?? MIN_FOREGROUND_SLEEP_SECONDS
   const throttle = deps.throttle ?? new ReadThrottle(deps.readWindowMs ?? READ_THROTTLE_WINDOW_MS, now)
   const ledgerOpts = { ledgerPath: deps.ledgerPath }
+  // 同一次调用的 pre/post 共用这份身份判定：post-execute 不必再读一次台账，
+  // 拿到 promoted 结果后可立即终止 job，缩小它在这段空隙里自然结束的窗口。
+  const workViews = new WeakMap<object, boolean>()
   const GUARDED_TOOLS: ReadonlySet<string> = new Set([
     ...SHELL_TOOLS,
     ...TERMINAL_TOOLS,
@@ -515,9 +577,11 @@ export function installToolGuards(ctx: HostCtx, deps: GuardDeps = {}): void {
 
       if (SHELL_TOOLS.has(toolName)) {
         const args = isRecord(exec.arguments) ? exec.arguments : {}
-        // A 组：非工作会话的 run_in_background 直接拒；工作对话照旧放行（含 script_path 的后台活）。
+        // A 组：先判一次调用方身份，缓存给 post-execute；普通前台调用也走这一处。
+        const view = await workSessionViewOf(ctx, exec, ledgerOpts)
+        if (isRecord(exec)) workViews.set(exec, view.isWorkSession)
+        // 非工作会话的 run_in_background 直接拒；工作对话照旧放行（含 script_path 的后台活）。
         if (args.run_in_background === true) {
-          const view = await workSessionViewOf(ctx, exec, ledgerOpts)
           if (view.isWorkSession) return next()
           const denial: DenyResult = {
             kind: 'deny',
@@ -532,7 +596,6 @@ export function installToolGuards(ctx: HostCtx, deps: GuardDeps = {}): void {
         const hit = findLongSleep(args.command, threshold)
         if (hit === undefined) return next()
         // A 组：非工作会话的前台长等待无条件拦，不看有没有在途派单；工作对话放行。
-        const view = await workSessionViewOf(ctx, exec, ledgerOpts)
         if (view.isWorkSession) return next()
         const denial: DenyResult = {
           kind: 'deny',
@@ -603,5 +666,48 @@ export function installToolGuards(ctx: HostCtx, deps: GuardDeps = {}): void {
       // 守卫自身出错绝不能挡住任何无关工具调用：一律放行。
       return next()
     }
+  })
+
+  // 兜底：宿主 shell 工具自动把超时前台命令转成后台（ops_bash 没有配置开关）。
+  // 非工作会话拿到 promoted/background 结果时立即终止并移除该 job，再把结果改成拦截。
+  const onPost = (ctx as unknown as {
+    on?: (name: string, handler: (exec: PostExecuteExec, result: PostExecuteResult, next: PostExecuteNext) => unknown) => void
+  }).on
+  if (typeof onPost !== 'function') return
+  onPost.call(ctx, 'tools/post-execute', async (exec, result, next) => {
+    let denial: PostDenyResult | undefined
+    try {
+      const toolName = typeof exec?.name === 'string' ? exec.name : ''
+      if (!SHELL_TOOLS.has(toolName)) return next()
+      if (!isRecord(result) || result.isError === true) return next()
+      const value = isRecord(result.value) ? result.value : undefined
+      const kind = value === undefined || typeof value.kind !== 'string' ? '' : value.kind
+      if (kind !== 'promoted' && kind !== 'background') return next()
+      const caller = dispatcherSessionOf(exec)
+      if (caller === undefined) return next()
+      const cached = isRecord(exec) ? workViews.get(exec) : undefined
+      const isWorkSession = cached ?? (await workSessionViewOf(ctx, exec, ledgerOpts)).isWorkSession
+      if (isWorkSession) return next()
+      const agentId = (exec as unknown as { agent?: { id?: unknown } }).agent?.id
+      const owner = typeof agentId === 'string' && agentId.trim() !== '' ? agentId.trim() : caller
+      const rawJobId = value === undefined ? undefined : value.jobId
+      const jobId = typeof rawJobId === 'string' && rawJobId.trim() !== '' ? rawJobId.trim() : undefined
+      if (jobId !== undefined) await stopNonWorkJob(ctx, jobId, owner)
+      denial = {
+        kind: 'block',
+        feedback: [{ type: 'text', text: kind === 'background' ? nonWorkBackgroundRefusal() : nonWorkPromotedRefusal() }],
+        info: {
+          name: NON_WORK_BACKGROUND_KIND,
+          code: NON_WORK_BACKGROUND_KIND,
+          tool: toolName,
+          resultKind: kind,
+          ...(jobId === undefined ? {} : { jobId }),
+        },
+      }
+    } catch {
+      // 判据自身出错不能把已经返回的结果改成失败；没有明确 denial 就原样放行。
+      return next()
+    }
+    return denial ?? next()
   })
 }

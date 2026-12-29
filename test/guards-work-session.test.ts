@@ -108,6 +108,64 @@ const NEUTRAL_FORBIDDEN = /Bot|main session|\bI\b|I'|Refused/
 /** 台账里 WORK 是被派目标（派单方是 MAIN）：WORK 及其子代理都为工作对话。 */
 const WORK_DISPATCH = rec(WORK, MAIN)
 
+type JobCall = { op: 'kill' | 'wait' | 'remove'; id: string; owner?: string }
+type PostEnvResult = { decision: unknown; nextCalled: boolean; jobCalls: JobCall[] }
+
+/** 装第二组守卫（`tools/post-execute`），并给一个可记录调用的假 job 注册表。 */
+async function makePostEnv(
+  records: LedgerRecord[] = [],
+  status: Record<string, Status> = {},
+): Promise<(
+  tool: string,
+  result: { isError?: boolean; value?: Record<string, unknown> },
+  agent?: AgentShape,
+) => Promise<PostEnvResult>> {
+  envSeq += 1
+  const ledgerPath = join(TMP_ROOT, `ledger-post-${envSeq}.jsonl`)
+  await writeFile(ledgerPath, records.map(line => JSON.stringify(line)).join('\n') + (records.length === 0 ? '' : '\n'), 'utf8')
+
+  const handlers = new Map<string, (...args: unknown[]) => unknown>()
+  const jobCalls: JobCall[] = []
+  const jobs = {
+    kill(id: string, owner?: string) {
+      jobCalls.push({ op: 'kill', id, owner })
+      return 'requested' as const
+    },
+    async wait(id: string, _timeoutMs: number, owner?: string) {
+      jobCalls.push({ op: 'wait', id, owner })
+      return { status: 'killed' }
+    },
+    remove(id: string, owner?: string) {
+      jobCalls.push({ op: 'remove', id, owner })
+    },
+  }
+  const ctx: Record<string, unknown> = {
+    on: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler),
+    sessionController: {
+      async resolveAgent(sessionId: string) {
+        const st = status[sessionId]
+        return { agent: { session: { id: sessionId, seq: 42 }, ...(st === undefined ? {} : { status: st }) } }
+      },
+    },
+    jobs,
+  }
+  installToolGuards(ctx as never, {
+    ledgerPath,
+    now: () => NOW,
+    throttle: new ReadThrottle(10 * 60 * 1000, () => NOW),
+  })
+  return async (tool, result, agent = ownSession(MAIN)) => {
+    const handler = handlers.get('tools/post-execute')
+    if (handler === undefined) throw new Error('no tools/post-execute handler registered')
+    let nextCalled = false
+    const decision = await handler({ name: tool, arguments: {}, agent }, result, () => {
+      nextCalled = true
+      return { kind: 'accept' }
+    })
+    return { decision, nextCalled, jobCalls }
+  }
+}
+
 describe('非工作会话：后台任务三个入口一律拒', () => {
   test('① 主会话 ops_bash run_in_background → 拒（HEAD 上放行，红）', async () => {
     const invoke = await makeEnv()
@@ -172,6 +230,58 @@ describe('非工作会话：后台任务三个入口一律拒', () => {
     expect((await invoke('ops_bash', { command: 'sleep 5' })).allowed).toBe(true)
     expect((await invoke('bash', { command: 'ls -la' })).allowed).toBe(true)
     expect((await invoke('ops_bash', { command: 'sleep 600', script_path: '/tmp/x.sh' })).allowed).toBe(true)
+  })
+})
+
+describe('非工作会话：前台超时自动转后台在结果层被拦并终止', () => {
+  test('ops_bash promoted → block，kill/wait/remove 都带同一 job 与 owner', async () => {
+    const env = await makePostEnv()
+    const { decision, nextCalled, jobCalls } = await env('ops_bash', {
+      isError: false,
+      value: { kind: 'promoted', jobId: 'bash-1', label: 'bun run build', timeoutMs: 120_000, output: '' },
+    })
+    expect(nextCalled).toBe(false)
+    expect((decision as { kind: string }).kind).toBe('block')
+    expect((decision as { info: { name: string } }).info.name).toBe(NON_WORK_BACKGROUND_KIND)
+    expect((decision as { info: { resultKind: string } }).info.resultKind).toBe('promoted')
+    const reason = (decision as { feedback: { text: string }[] }).feedback.map(part => part.text).join('\n')
+    expect(reason).toContain('工具调用被拦下')
+    expect(reason).toContain('前台命令超时后不能转成后台任务')
+    expect(reason).not.toMatch(NEUTRAL_FORBIDDEN)
+    expect(jobCalls.map(call => call.op)).toEqual(['kill', 'wait', 'remove'])
+    expect(jobCalls.every(call => call.id === 'bash-1' && call.owner === MAIN)).toBe(true)
+  })
+
+  test('pwsh promoted 同样拦；显式背景结果（绕过 pre-execute 时）也拦', async () => {
+    const promoted = await makePostEnv()
+    const first = await promoted('pwsh', { isError: false, value: { kind: 'promoted', jobId: 'pwsh-1', label: 'x' } })
+    expect(first.nextCalled).toBe(false)
+    expect((first.decision as { kind: string }).kind).toBe('block')
+    expect(first.jobCalls.map(call => call.op)).toEqual(['kill', 'wait', 'remove'])
+
+    const background = await makePostEnv()
+    const second = await background('pwsh', { isError: false, value: { kind: 'background', jobId: 'pwsh-2', label: 'x' } })
+    expect(second.nextCalled).toBe(false)
+    expect((second.decision as { kind: string }).kind).toBe('block')
+    expect(second.jobCalls.map(call => call.op)).toEqual(['kill', 'wait', 'remove'])
+  })
+
+  test('工作对话 promoted → 原样接受，不动 job', async () => {
+    const env = await makePostEnv([WORK_DISPATCH], { [WORK]: 'idle' })
+    const { decision, nextCalled, jobCalls } = await env(
+      'ops_bash',
+      { isError: false, value: { kind: 'promoted', jobId: 'bash-work', label: 'build', timeoutMs: 120_000 } },
+      ownSession(WORK),
+    )
+    expect(nextCalled).toBe(true)
+    expect((decision as { kind: string }).kind).toBe('accept')
+    expect(jobCalls).toEqual([])
+  })
+
+  test('非工作会话普通 foreground 结果与失败结果原样放行', async () => {
+    const env = await makePostEnv()
+    expect((await env('ops_bash', { isError: false, value: { kind: 'foreground', exitCode: 0 } })).nextCalled).toBe(true)
+    expect((await env('pwsh', { isError: true, value: { kind: 'promoted', jobId: 'pwsh-failed' } })).nextCalled).toBe(true)
   })
 })
 

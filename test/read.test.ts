@@ -72,7 +72,7 @@ function fakeCtx(options: {
   const seq = options.seq ?? 42
   const controller: Record<string, unknown> = {}
   if (options.noPage !== true) {
-    controller.page = async (call: PageCall) => {
+    controller.events = async (call: PageCall) => {
       calls.page.push(call)
       if (options.pageThrows !== undefined) throw options.pageThrows
       return { records: (options.events ?? []).map(event => ({ event })), hasMore: options.hasMore === true }
@@ -443,11 +443,11 @@ describe('readSessionIn', () => {
 
   test('宿主没有读历史的能力 → 报出缺的是哪一个，而不是静默返回空', async () => {
     const { ctx } = fakeCtx({ noPage: true })
-    expect(preflightRead(ctx)).toEqual(['sessionController.page'])
+    expect(preflightRead(ctx)).toEqual(['sessionController.events'])
     const error = await readSessionIn(ctx, { sessionId: 'sess-1' }, { signal: new AbortController().signal }).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(SessionCreateError)
     expect((error as SessionCreateError).code).toBe('host-missing')
-    expect((error as SessionCreateError).message).toContain('sessionController.page')
+    expect((error as SessionCreateError).message).toContain('sessionController.events')
   })
 
   test('宿主读历史时抛错 → read-failed，带原始原因', async () => {

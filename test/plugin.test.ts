@@ -52,7 +52,7 @@ function load(options: { viaGetOnly?: boolean; events?: unknown[]; noPage?: bool
     },
   }
   if (options.noPage !== true) {
-    controller.page = async (o: Record<string, unknown>) => {
+    controller.events = async (o: Record<string, unknown>) => {
       calls.page.push(o)
       return { records: (options.events ?? realShapedEvents()).map(event => ({ event })), hasMore: false }
     }
@@ -604,10 +604,10 @@ describe('派送 → 读回（构建产物）', () => {
     await (tools.get('create_session') as Spec).execute({ title: 't', prompt: 'p', workspace: 'ws-1' })
     const read = await (tools.get('read_session_transcript') as Spec).execute({ sessionId: 'sess-9' })
     expect(read).toContain('Could not read the Session')
-    expect(read).toContain('sessionController.page')
+    expect(read).toContain('sessionController.events')
     const listed = await (tools.get('list_dispatched_sessions') as Spec).execute({})
     expect(listed).toContain('cannot read them back')
-    expect(listed).toContain('sessionController.page')
+    expect(listed).toContain('sessionController.events')
   })
 
   test('台账为空且不给 ID → 明确说没有可读的会话，不去猜一个', async () => {
