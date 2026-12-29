@@ -18,7 +18,7 @@
 // 文案口径：拒绝统一为中性中文「工具调用被拦下：<事实>；可以改为：<出路>」，
 // 不出现英文第一人称，也不另起消息、不加头像/名称/颜色。
 import type { DispatchRecord, HostCtx } from './core'
-import { defaultLedgerPath, dispatcherSessionOf, readLedger } from './core'
+import { SUBAGENTS_SERVICE, defaultLedgerPath, dispatcherSessionOf, readLedger } from './core'
 
 /** shell 类工具里值得查睡眠时长、也带 `run_in_background` 的：任务点名的三个。 */
 export const SHELL_TOOLS: ReadonlySet<string> = new Set(['ops_bash', 'pwsh', 'bash'])
@@ -250,8 +250,8 @@ async function targetRunning(ctx: HostCtx, sessionId: string): Promise<boolean> 
   }
 }
 
-/** 宿主子代理服务的名字：`ctx.get('subagents')` 与 `ctx.subagents` 都是它。 */
-export const SUBAGENTS_SERVICE = 'subagents'
+// 宿主子代理服务的名字正本在 core（`SUBAGENTS_SERVICE`：`ctx.get('subagents')` 与 `ctx.subagents` 都是它），
+// 本文件从那里导入，避免两处各写一份字符串。
 
 /** 一次工作对话身份判定的结果；`via` 记的是哪条依据命中的，便于诊断。 */
 export type WorkSessionView = {

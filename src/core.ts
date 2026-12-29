@@ -35,6 +35,16 @@ import {
 
 /** 适配层提供的身份服务名；核心只在调用时惰性取用（取不到就走通用行为）。 */
 export const WORKSESSION_IDENTITY_SERVICE = 'worksession-identity'
+/**
+ * 宿主原生子代理服务的名字（`dsh-subagent` 的 `SubagentRuntime`：`ctx.get('subagents')` 与
+ * `ctx.subagents` 都是它）。完成回执门三用它读会话的整棵子代理树。
+ */
+export const SUBAGENTS_SERVICE = 'subagents'
+/**
+ * 宿主活 Agent 注册表的名字（`dsh-agent` 的 `AgentRegistry`）。子代理此刻在不在跑只看它：
+ * `get(id)?.status`，值域 `'idle' | 'running'`，与宿主 `list_agents` 同一判据。
+ */
+const AGENTS_SERVICE = 'agents'
 
 /** 回执投递目标（通用核心视角：只关心投给哪个会话、是否权威；Bot 身份由适配层填）。 */
 export type ReceiptTarget = {
@@ -64,6 +74,8 @@ export type WorksessionIdentity = {
 export const PROMPT_TIMEOUT_MS = 30_000
 // 读历史是一次本地分页查询，比投递更快，给 20 秒足够。
 export const HISTORY_TIMEOUT_MS = 20_000
+// 读会话的原生子代理树是一次本地 catalog/投影读取（可能走持久化缓存），20 秒是上限而非预期耗时。
+export const SUBAGENT_LIST_TIMEOUT_MS = 20_000
 // 设会话选项（preset / permission）都是本地的一次服务调用，10 秒是上限而非预期耗时。
 export const SESSION_OPTION_TIMEOUT_MS = 10_000
 // 往已存在的会话里补一条消息：同样是本地一次调用，10 秒是上限而非预期耗时。
@@ -120,6 +132,16 @@ export type HostCtx = {
     page?: (options: Record<string, unknown>, signal?: AbortSignal) => Promise<SessionPage | undefined>
   }
   sessionTitle?: { rename?: (session: unknown, title: string) => Promise<unknown> }
+  // 原生子代理（可选能力，不进 inject 硬声明）：`dsh-subagent` 的 `subagents` 服务读整棵子代理树，
+  // `dsh-agent` 的 `agents` 活 Agent 注册表判「此刻在不在跑」。缺 `subagents` 的旧宿主按
+  // 「没有子代理」沿用原完成回执行为；有树但读不出来时由回执门保守等待（不投假完成）。
+  subagents?: {
+    // listDescendants 递归整棵树（含嵌套子孙与 diagnostic 分支行），不是只看直接子级。
+    listDescendants?: (rootSessionId: string, signal?: AbortSignal) => Promise<unknown>
+  }
+  agents?: {
+    get?: (sessionId: string) => { status?: unknown } | undefined | null
+  }
   workspaceRegistry?: {
     get?: (id: string) => WorkspaceEntry | undefined
     list?: () => WorkspaceEntry[]
@@ -185,6 +207,8 @@ type ServiceName =
   | 'permissionPresets'
   | 'agentTeams'
   | 'agentDefaultModel'
+  | 'subagents'
+  | 'agents'
 
 function pickService<T>(ctx: HostCtx, name: ServiceName): T | undefined {
   try {
@@ -213,6 +237,8 @@ export function resolveServices(ctx: HostCtx): HostCtx {
     permissionPresets: pickService(ctx, 'permissionPresets'),
     agentTeams: pickService(ctx, 'agentTeams'),
     agentDefaultModel: pickService(ctx, 'agentDefaultModel'),
+    subagents: pickService(ctx, SUBAGENTS_SERVICE),
+    agents: pickService(ctx, AGENTS_SERVICE),
   }
 }
 
@@ -2211,6 +2237,10 @@ export type NotifierDeps = {
   setTimer?: (fn: () => void | Promise<void>, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
   controllerOf?: () => HostCtx['sessionController'] | undefined
+  /** 宿主原生子代理服务（`subagents`）：完成回执门三读会话的整棵子代理树。缺省视为旧宿主。 */
+  subagentsOf?: () => HostCtx['subagents'] | undefined
+  /** 宿主活 Agent 注册表（`agents`）：判子代理此刻是否 `running`。 */
+  agentsOf?: () => HostCtx['agents'] | undefined
   log?: (line: string) => void
   env?: Record<string, string | undefined>
   home?: string
@@ -2587,6 +2617,61 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
   }
 
   /**
+   * 原生子代理门（2026-12-29）：`subagent` 工具派出的子代理会话不在本插件台账里，单看台账会在
+   * 子代理还在跑时把父会话这一轮当成做完。
+   * 这里读宿主 `subagents.listDescendants` 的整棵树（含嵌套子孙），逐个用活 Agent 注册表的
+   * `status === 'running'` 判活跃——与宿主 `list_agents` 同一判据；不靠
+   * `sessionController.resolveAgent`（它对 `origin: 'subagent'` 的会话会被普通会话路由拒收）。
+   * 读不出树、有 diagnostic 分支、或缺 `agents` 判不了活跃时一律 `unreadable`：宁可晚投一条，
+   * 也不投一条假完成。旧宿主没有 `subagents` 服务时 `absent`，沿用原行为。
+   */
+  type SubagentGate =
+    | { state: 'absent' }
+    | { state: 'clear' }
+    | { state: 'busy'; id: string }
+    | { state: 'unreadable'; detail: string }
+
+  async function subagentGate(sessionId: string): Promise<SubagentGate> {
+    const service = deps.subagentsOf?.()
+    if (service === undefined || typeof service.listDescendants !== 'function') return { state: 'absent' }
+    let rows: unknown
+    try {
+      rows = await service.listDescendants(sessionId, AbortSignal.timeout(SUBAGENT_LIST_TIMEOUT_MS))
+    } catch (error) {
+      return { state: 'unreadable', detail: `its native subagent tree could not be read (${reasonOf(error)})` }
+    }
+    if (!Array.isArray(rows)) {
+      return { state: 'unreadable', detail: 'its native subagent tree could not be read (the host returned no list)' }
+    }
+    const agents = deps.agentsOf?.()
+    for (const raw of rows) {
+      if (raw === null || typeof raw !== 'object') continue
+      const row = raw as { kind?: unknown; id?: unknown; reason?: unknown }
+      // diagnostic 行 = 那段子树读不出来（corrupt / unavailable / unsupported）：保守当「可能还在跑」。
+      if (row.kind === 'diagnostic') {
+        const reason = typeof row.reason === 'string' && row.reason !== '' ? row.reason : 'unknown'
+        return { state: 'unreadable', detail: `one branch of its native subagent tree could not be read (${reason})` }
+      }
+      if (row.kind !== 'child') continue
+      const id = row.id
+      if (typeof id !== 'string' || id === '') {
+        return { state: 'unreadable', detail: 'its native subagent tree has a member without a Session id' }
+      }
+      if (agents === undefined || typeof agents.get !== 'function') {
+        return { state: 'unreadable', detail: 'this host has no agents registry, so its native subagents cannot be checked for running' }
+      }
+      let status: unknown
+      try {
+        status = agents.get(id)?.status
+      } catch (error) {
+        return { state: 'unreadable', detail: `the status of its native subagent ${id} could not be read (${reasonOf(error)})` }
+      }
+      if (status === 'running') return { state: 'busy', id }
+    }
+    return { state: 'clear' }
+  }
+
+  /**
    * 投一次回执给派活方，并顺带把账上这一单收口。
    * 返回值分三种（见 `DeliverOutcome`）：`pending` 才值得再试 —— 宿主说它还在跑、它自己派的活还没停、
    * 宿主拒收；其余情形要么投成了，要么这一条永远不会成（没有派活方、已被更新一轮顶掉），
@@ -2688,9 +2773,22 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
         return 'pending'
       }
       // 门三（还在等自己派的活）：阶段收工后派了工人、自己先躺下 —— 不是做完了，不投。
+      // 门三的第二本账（2026-12-29）：DSH 原生 `subagent` 工具派出的子代理树不在本插件台账里，
+      // 单看台账会在子代理还在跑时把父会话这一轮当成做完（真实案例：父会话 turn 2 报 completed、
+      // 宿主报 idle，三个原生子代理里两个还在跑，完成回执已投给 dispatcher）。
+      // 读整棵树（含嵌套子孙），任一 `running` 就仍算在跑；读不出来也按在跑处理，宁可晚投不误发。
       const waitingOn = await firstBusyChild(sessionId, controller)
       if (waitingOn !== undefined) {
         log(`${sessionId} went quiet, but the Session it dispatched (${waitingOn}) is not idle, so it is waiting rather than finished; no receipt was sent.`)
+        return 'pending'
+      }
+      const native = await subagentGate(sessionId)
+      if (native.state === 'busy') {
+        log(`${sessionId} went quiet, but its native subagent (${native.id}) is still running, so it is waiting rather than finished; no receipt was sent.`)
+        return 'pending'
+      }
+      if (native.state === 'unreadable') {
+        log(`${sessionId} went quiet, but ${native.detail}; no receipt was sent, because a running descendant would make this a false completion.`)
         return 'pending'
       }
     }
@@ -3188,6 +3286,8 @@ export function installDispatchNotify(
   const notifier = createDispatchNotifier({
     ...opts,
     controllerOf: () => resolveServices(ctx).sessionController,
+    subagentsOf: () => resolveServices(ctx).subagents,
+    agentsOf: () => resolveServices(ctx).agents,
     identityOf: () => ctx.get?.(WORKSESSION_IDENTITY_SERVICE) as WorksessionIdentity | undefined,
   })
   on.call(ctx, 'session/event', (session: unknown, event: unknown) => {

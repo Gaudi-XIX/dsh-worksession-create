@@ -60,6 +60,15 @@ type Scenario = {
   seq?: unknown
   /** 前 N 次 prompt 被宿主丢掉（造「这一轮投不出去、账上留债」的场面）。 */
   promptFails?: number
+  /**
+   * 原生子代理树：键是根会话 id，值是 `subagents.listDescendants` 返回的扁平行（含 depth 嵌套行），
+   * `'throws'` = 读取失败。缺省不提供 `subagents` 服务（旧宿主，沿用原完成回执行为）。
+   */
+  subagentsTree?: Record<string, unknown[] | 'throws'>
+  /** 活 Agent 注册表里各会话的 status（缺省 undefined = 该 agent 不在了，不算 running）。 */
+  agentStatuses?: Record<string, unknown>
+  /** 不提供宿主 `agents` 注册表（有子代理树也判不了活跃）。 */
+  agentsMissing?: boolean
 }
 
 function ledgerFor(name: string): string {
@@ -156,11 +165,36 @@ function harness(name: string, scenario: Scenario = {}) {
     ...(scenario.pageMissing === true ? {} : { page }),
   }
 
+  // 原生子代理（2026-12-29）：照真实宿主形状——`subagents.listDescendants(rootId)` 给扁平行，
+  // `agents.get(id)?.status` 判活跃；场景没给树时两个服务都不提供（旧宿主路径）。
+  const subagentsService =
+    scenario.subagentsTree === undefined
+      ? undefined
+      : {
+          async listDescendants(rootSessionId: string) {
+            const tree = scenario.subagentsTree?.[rootSessionId]
+            if (tree === undefined) return []
+            if (tree === 'throws') throw new Error('the harness would not list subagents')
+            return tree
+          },
+        }
+  const agentsService =
+    scenario.agentsMissing === true
+      ? undefined
+      : {
+          get(sessionId: string) {
+            const status = scenario.agentStatuses?.[sessionId]
+            return status === undefined ? undefined : { status }
+          },
+        }
+
   const outboxPath = outboxFor(name)
   const notifier = createDispatchNotifier({
     ledger: ledgerPath,
     outboxPath,
     controllerOf: () => controller as unknown as HostCtx['sessionController'],
+    subagentsOf: () => subagentsService as unknown as HostCtx['subagents'],
+    agentsOf: () => agentsService as unknown as HostCtx['agents'],
     now: () => clock,
     setTimer: (fn, ms) => {
       const timer: Timer = { ms, fn, cancelled: false }
@@ -482,6 +516,114 @@ describe('完成回执：门三，自己派的活还没停就不算做完', () =
     const h = harness('unrelated-child', { statuses: { 'sess-1': 'idle', 'sess-3': 'running' } })
     await seed(h.ledgerPath)
     await seed(h.ledgerPath, { sessionId: 'sess-3', title: '别人的活', dispatcherSessionId: 'chief-9' })
+    await endTurn(h.notifier, 1)
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(1)
+  })
+})
+
+describe('完成回执：门三的原生子代理树（subagent 工具派出的子代理）', () => {
+  test('原生子代理还在 running、台账没有子工作会话 → 静默到点不投，账仍 pending', async () => {
+    const h = harness('native-busy', {
+      subagentsTree: { 'sess-1': [{ kind: 'child', id: 'sa-1', depth: 1, mode: 'continuable' }] },
+      agentStatuses: { 'sa-1': 'running' },
+    })
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 1)
+    await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'native-busy receipt captured')
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(0)
+    expect((await readOutbox(h.outboxPath))[0].status).toBe('pending')
+    expect((await readLedger(h.ledgerPath))[0].notifiedAt).toBeUndefined()
+    expect(h.logs.some(line => line.includes('native subagent (sa-1) is still running'))).toBe(true)
+  })
+
+  test('子代理全部停下来之后的下一次重试 → 正常投递', async () => {
+    const scenario: Scenario = {
+      subagentsTree: { 'sess-1': [{ kind: 'child', id: 'sa-1', depth: 1, mode: 'continuable' }] },
+      agentStatuses: { 'sa-1': 'running' },
+    }
+    const h = harness('native-stopped', scenario)
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 1)
+    await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'native-stopped receipt captured')
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(0)
+    expect((await readOutbox(h.outboxPath))[0].status).toBe('pending')
+    // 子代理停下来了：下一次退避重试才允许投。
+    scenario.agentStatuses!['sa-1'] = 'idle'
+    await fire(h.timers[h.timers.length - 1])
+    expect(h.prompts).toHaveLength(1)
+    expect(h.prompts[0].sessionId).toBe('chief-1')
+    expect((await readOutbox(h.outboxPath))[0].status).toBe('delivered')
+  })
+
+  test('嵌套子孙（depth 2）还在 running → 也拦住', async () => {
+    const h = harness('native-nested-busy', {
+      subagentsTree: {
+        'sess-1': [
+          { kind: 'child', id: 'sa-outer', depth: 1, mode: 'continuable' },
+          { kind: 'child', id: 'sa-inner', depth: 2, parentId: 'sa-outer', mode: 'continuable' },
+        ],
+      },
+      agentStatuses: { 'sa-outer': 'idle', 'sa-inner': 'running' },
+    })
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 1)
+    await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, 'native-nested-busy receipt captured')
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(0)
+    expect((await readOutbox(h.outboxPath))[0].status).toBe('pending')
+    expect(h.logs.some(line => line.includes('native subagent (sa-inner) is still running'))).toBe(true)
+  })
+
+  test('别的会话的子代理在跑 → 不误拦它', async () => {
+    const h = harness('native-unrelated', {
+      subagentsTree: { 'sess-other': [{ kind: 'child', id: 'sa-other', depth: 1, mode: 'continuable' }] },
+      agentStatuses: { 'sa-other': 'running' },
+    })
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 1)
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(1)
+  })
+
+  test('台账门仍然生效：create_session 派出的子工作会话在跑，原生树为空也不投', async () => {
+    const h = harness('native-ledger-still-gates', {
+      statuses: { 'sess-1': 'idle', 'sess-2': 'running' },
+      subagentsTree: { 'sess-1': [] },
+    })
+    await seed(h.ledgerPath)
+    await seed(h.ledgerPath, { sessionId: 'sess-2', title: '第三章', dispatcherSessionId: 'sess-1' })
+    await endTurn(h.notifier, 1)
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(0)
+    expect(h.logs.some(line => line.includes('waiting rather than finished'))).toBe(true)
+  })
+
+  test('子代理树读不出来 → 保守保持 pending，不投假完成', async () => {
+    for (const [name, scenario] of [
+      ['native-tree-throws', { subagentsTree: { 'sess-1': 'throws' } }],
+      ['native-no-agents', { subagentsTree: { 'sess-1': [{ kind: 'child', id: 'sa-1', depth: 1 }] }, agentsMissing: true }],
+      ['native-diagnostic', { subagentsTree: { 'sess-1': [{ kind: 'diagnostic', id: 'sa-bad', depth: 1, reason: 'corrupt' }] } }],
+    ] as const) {
+      const h = harness(name, scenario as Scenario)
+      await seed(h.ledgerPath)
+      await endTurn(h.notifier, 1)
+      await waitFor(async () => (await readOutbox(h.outboxPath)).length === 1, `${name} receipt captured`)
+      await fire(h.timers[0])
+      expect(h.prompts, name).toHaveLength(0)
+      expect((await readOutbox(h.outboxPath))[0].status, name).toBe('pending')
+      expect(
+        h.logs.some(line => line.includes('no receipt was sent, because a running descendant would make this a false completion')),
+        name,
+      ).toBe(true)
+    }
+  })
+
+  test('宿主有 subagents 服务但树是空的 → 照常投递（不误拦）', async () => {
+    const h = harness('native-empty-tree', { subagentsTree: { 'sess-1': [] } })
+    await seed(h.ledgerPath)
     await endTurn(h.notifier, 1)
     await fire(h.timers[0])
     expect(h.prompts).toHaveLength(1)

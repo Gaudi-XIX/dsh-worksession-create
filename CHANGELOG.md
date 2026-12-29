@@ -1,3 +1,18 @@
+# 0.20.1 — 2026-12-29
+
+修复完成回执门三的一处误判：工作会话结束当前 turn 时，如果它通过 DSH 原生 `subagent` 工具派出的子代理还在运行，不得把它当作做完并投完成回执。四个工具、配置、落盘重试与其余回执门保持不变。
+
+## 根因与修复
+
+- **根因。** 门三（`src/core.ts` 的 `firstBusyChild`）只读本插件台账，只认 `create_session` 派出的子工作会话；`subagent` 工具派出的子代理不在台账里，所以父会话 turn 2 报 `completed`、宿主报 `idle`、三个原生子代理里两个仍在跑时，完成回执照常投出（真实案例 `session-b2a32b0e-1e50-41e5-9c07-740757ecdce6`，父会话 `subagent/catalog` seq 286/289/292）。
+- **新判据。** 台账检查之外，用宿主 `subagents.listDescendants(sessionId)` 读该系统会话的整棵原生子代理树（含嵌套子孙），逐个按 `agents.get(id)?.status === 'running'` 判定；任意子孙在跑即 `pending`，不投、不把 outbox 账标 `delivered`/`closed`，等全部停下后的下一次重试才允许投递。
+- **失败策略。** 树读不出（抛错、非列表、含 `diagnostic` 分支）或没有 `agents` 服务判不了活跃时保持 `pending` 重试；旧宿主没有 `subagents` 服务时沿用原行为。不用 `sessionController.resolveAgent` 判子代理（它对 `origin: 'subagent'` 的会话会被普通会话路由拒收）。
+- **测试与文档。** `test/notify.test.ts` 新增 7 条回归用例；`create_session` 说明、`README.md`、`PRODUCT.md` 与 `package.json` description 的「子派单检查」口径补明含原生子代理树。
+
+## 未在真实宿主里验证
+
+- 未重启、未热重载真实宿主，未做端到端真实会话触发；证据为假宿主测试（`bun test` 全量）与构建产物核对。修复实际生效需用户重载插件或重启宿主后观察。
+
 # 0.20.0 — 2026-12-28
 
 在 0.19.0 的单轮超时提醒之上，0.20.0 取消正常收尾的终态标记门：工作会话正常结束不再需要写任何标记，插件在满足既有静默与复核条件后自动回交该轮最后一条助手正文；异常收尾仍立即发结局回执，读不到或读空的正常收尾也投一条带会话 id 的仅说明回执。四个工具、配置、防呆与回执落盘重试保持不变。
