@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { TEST_TIMEOUT_MS, uniqueTmpRoot } from './helpers/tmp-root'
 
 setDefaultTimeout(TEST_TIMEOUT_MS)
-import { SessionCreateError, appendDispatch, createSessionIn as coreCreateSessionIn, defaultLedgerPath, findOwningWorkspace, messageSessionIn, preflight, readLedger, resolveReturnTargetLiteral, resolveServices, trimLedger, type DispatchRecord, type HostCtx, type SessionPage, type WorkspaceEntry } from '../src/core'
+import { SessionCreateError, appendDispatch, createSessionIn as coreCreateSessionIn, defaultLedgerPath, findOwningWorkspace, messageSessionIn, preflight, readLedger, resolvePlacement, resolveReturnTargetLiteral, resolveServices, trimLedger, workspaceDirectoryOf, type DispatchRecord, type HostCtx, type SessionPage, type WorkspaceEntry } from '../src/core'
 import { LAUNCH_OPTIONS_ENV } from '../src/config'
 import { RECEIPT_OUTBOX_DISABLE_ENV, RECEIPT_OUTBOX_ENV, RECEIPT_OUTBOX_FILE, enqueueDeadline, readOutbox } from '../src/outbox'
 
@@ -679,6 +679,90 @@ describe('allowVariableWorkspace 开关与 folder→工作区映射', () => {
       })
     } finally {
       await rm(realDir, { recursive: true, force: true })
+    }
+  })
+
+  test('workspaceDirectoryOf：旧 w.path 优先，0.4 才查 environments.mainDirectory；取不到一律空串', () => {
+    let calls = 0
+    const environments = { mainDirectory: (_id: string) => { calls += 1; return 'D:\\env-dir' } }
+    // 两代字段并存：旧口径优先，一次都不查环境表
+    expect(workspaceDirectoryOf({ environments } as any, { id: 'w', path: 'D:\\legacy', defaultEnvironmentId: 'env-1' })).toBe('D:\\legacy')
+    expect(calls).toBe(0)
+    // 0.4 形状：无 path，经 defaultEnvironmentId 取默认环境目录
+    expect(workspaceDirectoryOf({ environments } as any, { id: 'w', defaultEnvironmentId: 'env-1' })).toBe('D:\\env-dir')
+    expect(calls).toBe(1)
+    // 边界：全部回落 ''，由调用方按 fail-closed 处理（不猜目录）
+    expect(workspaceDirectoryOf({ environments } as any, { id: 'w' })).toBe('')
+    expect(workspaceDirectoryOf({} as any, { id: 'w', defaultEnvironmentId: 'env-1' })).toBe('')
+    expect(workspaceDirectoryOf({ environments: {} } as any, { id: 'w', defaultEnvironmentId: 'env-1' })).toBe('')
+    expect(workspaceDirectoryOf({ environments: { mainDirectory: () => { throw new Error("no environment has the id 'env-x'") } } } as any, { defaultEnvironmentId: 'env-x' })).toBe('')
+    expect(workspaceDirectoryOf({ environments: { mainDirectory: () => '' } } as any, { defaultEnvironmentId: 'env-1' })).toBe('')
+    expect(workspaceDirectoryOf(undefined, { id: 'w', defaultEnvironmentId: 'env-1' })).toBe('')
+  })
+
+  test('findOwningWorkspace：DSH 0.4 形状（记录无 path）按环境目录匹配，边界与旧口径同规', () => {
+    // 0.4.0-rc.2 实核：Workspace = { id, defaultEnvironmentId, title, … }，无 path；目录由
+    // registry.environments.mainDirectory(defaultEnvironmentId) 同步给出，环境 id 未知时宿主抛错。
+    const dirs: Record<string, string> = { 'env-defws': 'D:\\defws', 'env-pocket': 'D:\\defws\\pocket', 'env-dsbot': 'D:\\DSBOT' }
+    const environments = {
+      mainDirectory: (id: string) => {
+        const dir = dirs[id]
+        if (dir === undefined) throw new Error(`no environment has the id '${id}'`)
+        return dir
+      },
+    }
+    const registry = {
+      list: () => [
+        { id: 'ws-defws', title: 'defws', defaultEnvironmentId: 'env-defws' },
+        { id: 'ws-pocket', title: 'pocket', defaultEnvironmentId: 'env-pocket' },
+        { id: 'ws-broken', title: '坏记录', defaultEnvironmentId: 'env-missing' },
+        { id: 'ws-dsbot', title: 'DSBOT', defaultEnvironmentId: 'env-dsbot' },
+      ],
+      environments,
+    }
+    expect(findOwningWorkspace(registry as any, 'D:\\defws\\dsh-pocket-glide')?.id).toBe('ws-defws')
+    expect(findOwningWorkspace(registry as any, 'D:\\defws\\pocket\\glide')?.id).toBe('ws-pocket')
+    expect(findOwningWorkspace(registry as any, 'D:\\DSBOT\\plugins\\dsh-worksession-create')?.id).toBe('ws-dsbot')
+    // 大小写不敏感 + 正/反斜杠混写，与旧口径同规
+    expect(findOwningWorkspace(registry as any, 'd:/defws/pocket/glide')?.id).toBe('ws-pocket')
+    // 一条坏记录（环境 id 不存在 → mainDirectory 抛）只跳过它自己，不拖垮整轮
+    expect(findOwningWorkspace(registry as any, 'D:\\defws')?.id).toBe('ws-defws')
+    // 边界规则照旧：D:\foobar 不命中 D:\defws
+    expect(findOwningWorkspace(registry as any, 'D:\\foobar')).toBeUndefined()
+    // 0.4 记录 + 宿主没有 environments（服务缺失）：无从判归属 ⇒ 不命中（fail-closed，不猜目录）
+    expect(findOwningWorkspace({ list: () => [{ id: 'ws-04', defaultEnvironmentId: 'env-1' }] } as any, 'D:\\defws')).toBeUndefined()
+  })
+
+  test('resolvePlacement：DSH 0.4 形状下 folder 落在已注册工作区内 → 归属成功；工作区外/服务缺 → 原 fail-closed', async () => {
+    const root = await tempFolder()
+    const inside = join(root, 'proj')
+    const outsideRoot = await tempFolder()
+    await mkdir(inside, { recursive: true })
+    try {
+      const environments = {
+        mainDirectory: (id: string) => {
+          if (id === 'env-root') return root
+          throw new Error(`no environment has the id '${id}'`)
+        },
+      }
+      const entry = { id: 'ws-04', title: '0.4 工作区', defaultEnvironmentId: 'env-root' }
+      const ctx = {
+        workspaceRegistry: { list: () => [entry], get: (id: string) => (id === 'ws-04' ? entry : undefined), environments },
+      } as any
+      const placed = await resolvePlacement(ctx, inside)
+      expect(placed.placement.workspaceId).toBe('ws-04')
+      expect(placed.text).toContain('0.4 工作区')
+      // 工作区外：语义不变（拒绝，不建 ungrouped、不猜目录）
+      await expect(resolvePlacement(ctx, outsideRoot)).rejects.toMatchObject({ code: 'folder-outside-workspace' })
+      // 0.4 记录但宿主没有 environments：同样 fail-closed，误判成「一个工作区都没匹配」
+      await expect(resolvePlacement({ workspaceRegistry: { list: () => [{ id: 'ws-04', defaultEnvironmentId: 'env-root' }] } } as any, inside)).rejects.toMatchObject({ code: 'folder-outside-workspace' })
+      // 按 id 与按路径两条分支语义不变（0.4 的 resolveByPath 异步，已 await）
+      expect((await resolvePlacement(ctx, undefined, 'ws-04')).placement.workspaceId).toBe('ws-04')
+      const byPath = { workspaceRegistry: { resolveByPath: async (p: string) => (p === root ? { id: 'ws-04', title: '0.4 工作区' } : undefined) } } as any
+      expect((await resolvePlacement(byPath, undefined, root)).placement.workspaceId).toBe('ws-04')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(outsideRoot, { recursive: true, force: true })
     }
   })
 

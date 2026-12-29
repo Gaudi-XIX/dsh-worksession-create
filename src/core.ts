@@ -105,7 +105,14 @@ export type SessionPage = {
   hasMore?: boolean
 }
 
-export type WorkspaceEntry = { id?: string; path?: string; title?: string }
+export type WorkspaceEntry = {
+  id?: string
+  // DSH ≤0.3：工作区记录自带目录（0.4 起没有这个字段，见 defaultEnvironmentId）。
+  path?: string
+  title?: string
+  // DSH 0.4：目录在默认环境里，由 registry.environments.mainDirectory 取（见 workspaceDirectoryOf）。
+  defaultEnvironmentId?: string
+}
 
 export type HostCtx = {
   // 宽容的服务获取路径（cordis ctx.get）。本插件**不**把平台服务写进 inject 硬声明：
@@ -148,6 +155,11 @@ export type HostCtx = {
     list?: () => WorkspaceEntry[]
     resolveByPath?: (path: string) => WorkspaceEntry | undefined | Promise<WorkspaceEntry | undefined>
     archiveSession?: (sessionId: string, options?: { stopActivity?: boolean }) => Promise<unknown>
+    // DSH 0.4：工作区目录迁到这里（同步读；环境 id 未知时宿主抛 EnvironmentUnknownError，
+    // 由 workspaceDirectoryOf 逐条兜住，取不到就按该工作区「无目录」处理）。
+    environments?: {
+      mainDirectory?: (environmentId: string) => string
+    }
   }
   // 会话选项（2026-10-27 加）：两样都走宿主自己的写通道，本插件不自己拼状态。
   // preset 走 `create({ agentPreset })` —— 宿主就是这么开的会话
@@ -549,6 +561,28 @@ export function isPathInsideOrEqual(parentPath: string, childPath: string): bool
   return child.startsWith(prefix)
 }
 
+// 一个工作区记录的目录：DSH ≤0.3 的 w.path 优先；0.4 走 defaultEnvironmentId →
+// registry.environments.mainDirectory(id)（同步，形状实核 0.4.0-rc.2：跳过环境记录会抛
+// EnvironmentUnknownError、环境表未开表访问即抛）。取不到一律返回 ''——调用方按 fail-closed
+// 处理（判定不了归属就拒绝，不猜目录）。逐条 try/catch：一条坏记录不拖垮整轮发现。
+export function workspaceDirectoryOf(
+  registry: HostCtx['workspaceRegistry'],
+  entry: WorkspaceEntry | undefined,
+): string {
+  const legacy = typeof entry?.path === 'string' ? entry.path.trim() : ''
+  if (legacy !== '') return legacy
+  const environmentId = typeof entry?.defaultEnvironmentId === 'string' ? entry.defaultEnvironmentId.trim() : ''
+  if (environmentId === '') return ''
+  const environments = registry?.environments
+  if (environments === undefined || typeof environments.mainDirectory !== 'function') return ''
+  try {
+    const directory = environments.mainDirectory(environmentId)
+    return typeof directory === 'string' ? directory.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
 export function findOwningWorkspace(
   registry: HostCtx['workspaceRegistry'],
   folderPath: string,
@@ -563,7 +597,7 @@ export function findOwningWorkspace(
   let best: WorkspaceEntry | undefined
   let bestLen = -1
   for (const entry of entries) {
-    const wsPath = typeof entry?.path === 'string' ? entry.path.trim() : ''
+    const wsPath = workspaceDirectoryOf(registry, entry)
     if (wsPath === '') continue
     if (!isPathInsideOrEqual(wsPath, folderPath)) continue
     const normalized = normalizePathForMatch(wsPath)

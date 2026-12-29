@@ -866,6 +866,23 @@ function isPathInsideOrEqual(parentPath, childPath) {
   const prefix = parent.endsWith("/") ? parent : parent + "/";
   return child.startsWith(prefix);
 }
+function workspaceDirectoryOf(registry, entry) {
+  const legacy = typeof entry?.path === "string" ? entry.path.trim() : "";
+  if (legacy !== "")
+    return legacy;
+  const environmentId = typeof entry?.defaultEnvironmentId === "string" ? entry.defaultEnvironmentId.trim() : "";
+  if (environmentId === "")
+    return "";
+  const environments = registry?.environments;
+  if (environments === undefined || typeof environments.mainDirectory !== "function")
+    return "";
+  try {
+    const directory = environments.mainDirectory(environmentId);
+    return typeof directory === "string" ? directory.trim() : "";
+  } catch {
+    return "";
+  }
+}
 function findOwningWorkspace(registry, folderPath) {
   let entries;
   try {
@@ -877,7 +894,7 @@ function findOwningWorkspace(registry, folderPath) {
   let best;
   let bestLen = -1;
   for (const entry of entries) {
-    const wsPath = typeof entry?.path === "string" ? entry.path.trim() : "";
+    const wsPath = workspaceDirectoryOf(registry, entry);
     if (wsPath === "")
       continue;
     if (!isPathInsideOrEqual(wsPath, folderPath))
