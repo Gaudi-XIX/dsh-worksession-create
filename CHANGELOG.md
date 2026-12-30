@@ -1,4 +1,18 @@
-## 0.21.2 — 2026-12-30
+### 0.21.3 — 2026-12-30
+
+### 产品对齐说明（PRODUCT.md 第 1、3 条）
+
+本版只改对外简介的表达，不加功能、不改运行行为。简介换成「一句钩子 + 支撑卖点」：DSH 极简 Super-Agent 实现、插件零 LLM、工具就是能力；四个会话工具用动作词说明；智能从真实工作流里自发涌现；针对 DSBot 多段长对话的专项优化在简介里点明。工具英文名、实测口径与能力边界留在 README。
+
+### 变更
+
+- **简介 91 字定稿。** `ABOUT.txt`、`package.json` description、README 首段与 GitHub About 同一段文案。
+
+### 验证
+
+`bun test` 521 pass / 0 fail / 2504 expect() calls / 21 files。本版不改代码，`bun run build` 后工作树不变；`npm pack --dry-run` 12 files，包内无本机路径。未在真实宿主做安装 smoke。
+
+# 0.21.2 — 2026-12-30
 
 ### 产品对齐说明（PRODUCT.md 第 1、3 条）
 
