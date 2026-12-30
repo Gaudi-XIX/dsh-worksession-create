@@ -1,3 +1,16 @@
+# 0.20.2 — 2026-12-30
+
+> 产品对齐（PRODUCT.md 第 1、3、4、5 条）：本版只修 DSH 0.4 工作区目录归属读取，不改变派活、回执、超时提醒与权限边界。工作区目录在 0.4 从记录 `path` 迁到默认环境的 `mainDirectory`；`findOwningWorkspace` 先读旧 `path`，再读 `defaultEnvironmentId` → `registry.environments.mainDirectory(id)`，取不到就按归属不明拒绝，不猜目录，工作区外仍拒。对应第 3 条一单一主、第 4 条不假装成功、第 5 条不叠新层。
+
+## 修复
+
+- **DSH 0.4 工作区归属**：`workspaceDirectoryOf` 兼容旧 `path` 与 0.4 的 `defaultEnvironmentId`/默认环境目录；目录解析失败一律返回空，调用方按 `folder-outside-workspace` 拒绝，不把不明目录猜成工作区。`src/core.ts` 与重建的 `index.js` 同步，对应提交 `6103207`。
+- **测试**：新增工作区目录形状和旧/新路径兼容用例；其余派活、回执、原生子代理与超时提醒行为不变。
+
+## 验证
+
+`bun test` 最终树：506 pass / 0 fail / 2428 expect() calls / 21 files（bun 1.3.13）。`index.js` 213,237 B 已重建，`dist/dsbot.js` 未变。未在真实 DSH 0.4 宿主上做安装 smoke 或端到端；证据为假宿主与构建产物测试。
+
 # 0.20.1 — 2026-12-29
 
 修复完成回执门三的一处误判：工作会话结束当前 turn 时，如果它通过 DSH 原生 `subagent` 工具派出的子代理还在运行，不得把它当作做完并投完成回执。四个工具、配置、落盘重试与其余回执门保持不变。
