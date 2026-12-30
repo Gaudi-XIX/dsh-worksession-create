@@ -1249,7 +1249,10 @@ export async function createSessionIn(
         requestId: randomUUID(),
         sessionId,
         mode: 'queue', // 新会话还没跑起来：steer 只往「正在跑的轮」里插，起不动这一轮，必须用 queue
-        content: [{ type: 'text', text: prompt }],
+        // 派单即约定（2026-12-30）：投给工作会话的提示自动附上最终回复格式要求（幂等，见
+        // promptWithReceiptFormat）。包装只在这一处投递点做：台账 promptHead 与所有失败记账
+        // 都引用原 prompt，不带格式段；派单方写的原文保持开头不变。续投（session_message）不经过这里。
+        content: [{ type: 'text', text: promptWithReceiptFormat(prompt) }],
       },
       // opts.signal 优先：调用方自带取消信号时用它（也让它可被单测 —— bun 1.3.13 的
       // AbortSignal.timeout 在没有其它待办定时器时不触发，只有它一个 pending 时会永久挂住）。
@@ -2322,13 +2325,69 @@ export function dispatcherSessionOf(exec: unknown): string | undefined {
 /**
  * 回执正文。**首行**是标题 + 会话 id + 结束时刻，派活人一眼认出这是哪一单；异常结局回执在标题后
  * 带宿主直报的 `[DISPATCH ENDED: <kind>]`，正常回执不带模型写的状态标记。完成回执的第二段起
- * 直接带被派会话最终答复的原文，最多 `MAX_RECEIPT_BODY_CHARS` 字符；超出截断，并提示用
+ * 是被派会话最终答复按 `RECEIPT_DETAILS_MARKER` 切片后的正文（见 receiptBodyOf），最多
+ * `MAX_RECEIPT_BODY_CHARS` 字符；超出截断，并提示用
  * `read_session_transcript` 读回该会话的原文——读回时单条消息最多显示前 `MESSAGE_CLIP` 字符并
  * 标出总长度，拿不到超长消息的完整内容。读不到正文或正文为空时，发一条带会话 id 的机械说明，
  * 不静默扣住。异常结局回执另走分支，按需附一行 `last output (may be partial)`。首行永远原样输出、
  * 不参与截断。
  */
 export const MAX_RECEIPT_BODY_CHARS = 12000
+
+/**
+ * 完成回执正文切片标志（2026-12-30 用户拍板）：工作会话最终回复按「结论与下一步动作在前 →
+ * 单独一行本标志 → 过程/细节」组织；完成回执只把第一条独占一行的标志**之前**的文本发给派单方，
+ * 标志与其后内容留在转录里（read_session_transcript 可读回）。全仓单一来源：派发提示里教的
+ * 字面量、回执切片认的字面量、文档与测试引用的都是本常量。它只用于正常完成回执的正文取材，
+ * **不是完成状态门**——完成判定仍由宿主状态与 turn 结束决定；旧 `[DISPATCH DONE]` 等标记的
+ * 0.20.0 口径不变：不解析、不剥离、不作为任何动作依据。
+ */
+export const RECEIPT_DETAILS_MARKER = '[DISPATCH DETAILS]'
+
+/**
+ * 随派发提示自动附给工作会话的最终回复格式要求（单一来源，见 promptWithReceiptFormat）。
+ * 只对派发出去的工作会话提示追加；派单方自己的对话不经过这里。
+ */
+export const RECEIPT_FORMAT_NOTE = [
+  '【最终回复格式（插件自动附上，回执按此取材）】',
+  `你的最终回复请按「结论与下一步动作在前 → 单独一行 ${RECEIPT_DETAILS_MARKER} → 过程/细节」组织：第一段给结论、关键数字/证据与派单方接下来要做的动作；然后单独一行写 ${RECEIPT_DETAILS_MARKER}（ASCII，独占一行，行首行尾可有空白；行内出现或写在代码块里不算标志行）；标志之后只放过程、改动明细与测试日志。`,
+  `完成回执只把 ${RECEIPT_DETAILS_MARKER} 之前的文本发给派单方，标志与之后的内容留在会话转录里（read_session_transcript 可读回）。不写标志、或标志之前没有非空内容时，整段最终回复都按原口径进回执（超过 12000 字符截断）。`,
+].join('\n')
+
+/** 幂等检测串：提示里已经带过格式要求段就不重复追加。 */
+const RECEIPT_FORMAT_NOTE_SENTINEL = '【最终回复格式'
+
+/**
+ * 派发提示组装：原 prompt 在前，格式要求整段附在后面；已经带过（幂等检测串命中）就原样返回。
+ * 续投（session_message）不经过这里：格式要求只在初始派单时附一次。
+ */
+export function promptWithReceiptFormat(prompt: string): string {
+  if (prompt.includes(RECEIPT_FORMAT_NOTE_SENTINEL)) return prompt
+  return `${prompt}\n\n${RECEIPT_FORMAT_NOTE}`
+}
+
+/**
+ * 完成回执正文切片（只用于 receiptText 的正常完成分支）：在最后一条 assistant 正文里找
+ * **第一条独占一行**的 `RECEIPT_DETAILS_MARKER` 行——整行去首尾空白后恰等于标志才算；
+ * 行内出现、写在代码围栏（``` / ~~~）里的都不算，围栏外的第一条生效。命中且标志前有非空
+ * 内容时只取标志之前的文本（去尾部空白）；标志本身与其后内容一律不进回执，多条标志第一条生效。
+ * 回退（不扣回执、不丢信息）：无围栏外标志、或标志前没有非空内容（标志在最前/前面只有空白）时，
+ * 回退为整段正文（照旧 trim，仍受 MAX_RECEIPT_BODY_CHARS 上限约束）。这不是完成门，也不解析
+ * 旧标记；异常结局回执不走这里（仍按 firstContentLine 取首行作可能不完整的输出）。
+ */
+export function receiptBodyOf(conclusion: string | undefined): string {
+  const text = conclusion ?? ''
+  const lines = text.split(/\r\n|\r|\n/)
+  let inFence = false
+  for (let index = 0; index < lines.length; index += 1) {
+    const trimmed = (lines[index] ?? '').trim()
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) inFence = !inFence
+    if (inFence || trimmed !== RECEIPT_DETAILS_MARKER) continue
+    const before = lines.slice(0, index).join('\n').trimEnd()
+    return before !== '' ? before : text.trim()
+  }
+  return text.trim()
+}
 
 /** 宿主没给 `reason.kind` 时，结局回执里记的取值。 */
 export const ENDING_UNKNOWN = 'unknown'
@@ -2375,7 +2434,8 @@ export function receiptText(record: { title?: unknown }, sessionId: string, endT
       nextSteps,
     ].filter(line => line !== '').join('\n')
   }
-  const body = (conclusion ?? '').trim()
+  // 正常完成：正文先按 RECEIPT_DETAILS_MARKER 切片（见 receiptBodyOf），再按上限截断。
+  const body = receiptBodyOf(conclusion)
   if (body === '') {
     return `${head}\nThis dispatch ended normally, but its last assistant reply could not be read or was empty (session ${sessionId}); use read_session_transcript to check it.`
   }
@@ -2827,9 +2887,10 @@ export function createDispatchNotifier(deps: NotifierDeps = {}): DispatchNotifie
         return 'pending'
       }
     }
-    // 0.20.0：取消终态标记门，不解析也不去除正文里可能出现的旧标记。
-    // 同一段文本接着当回执正文/半成品输出来源（见 receiptText）：完成回执把最后一条 assistant 正文
-    // 原样带进回执（最多 MAX_RECEIPT_BODY_CHARS 字符，超出截断并提示用 read_session_transcript 读回原文）；
+    // 0.20.0：取消终态标记门，不解析也不去除正文里可能出现的旧标记；旧 [DISPATCH DONE] 仍不是完成门。
+    // 同一段文本接着当回执正文/半成品输出来源（见 receiptText）：完成回执把最后一条 assistant 正文按
+    // RECEIPT_DETAILS_MARKER 切片（取第一条独占一行标志之前的部分，见 receiptBodyOf）再按
+    // MAX_RECEIPT_BODY_CHARS 上限截断并提示用 read_session_transcript 读回原文；
     // 读不到或为空时照投一条带会话 id 的机械说明，不静默扣住。异常结局回执只取首行作可能不完整的输出；
     // 读回工具单条最多显示前 MESSAGE_CLIP 字符并标总长度。
     const lastText = await lastAssistantText(controller, sessionId, resolved?.agent?.session?.seq)

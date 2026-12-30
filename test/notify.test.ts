@@ -10,6 +10,7 @@ setDefaultTimeout(TEST_TIMEOUT_MS)
 import {
   CONCLUSION_LINE_CLIP,
   MAX_RECEIPT_BODY_CHARS,
+  RECEIPT_DETAILS_MARKER,
   MESSAGE_CLIP,
   QUIET_WINDOW_MS,
   appendDispatch,
@@ -375,6 +376,50 @@ describe('完成回执：投递通道与正文', () => {
     expect(blank).not.toMatch(/取全文|看全文|full[\s-]*text|全文/i)
   })
 
+  test('完成回执正文切片：标志前为空/无标志回退全文；超 12000 截断提示不变', () => {
+    const marker = RECEIPT_DETAILS_MARKER
+    expect(marker).toBe('[DISPATCH DETAILS]')
+    // 有标志：只取标志之前的文本（含结论与下一步），标志与其后内容不进回执。
+    const withMarker = receiptText({ title: '投标跟进' }, 'sess-9', 0, '', 1, 'completed',
+      '结论：全绿，3/3 通过。\n下一步：跑回归。\n[DISPATCH DETAILS]\n过程：改了 3 个文件。\n测试日志很长很长')
+    expect(withMarker).toContain('结论：全绿，3/3 通过。\n下一步：跑回归。')
+    expect(withMarker).not.toContain('过程：改了 3 个文件')
+    expect(withMarker.split('\n').slice(1).join('\n')).toBe('结论：全绿，3/3 通过。\n下一步：跑回归。')
+    // 标志前为空（首行就是标志）→ 回退整段原文。
+    const markerFirst = receiptText({ title: '投标跟进' }, 'sess-9', 0, '', 1, 'completed',
+      `${marker}\n结论其实在这里`)
+    expect(markerFirst).toContain('结论其实在这里')
+    expect(markerFirst.split('\n').slice(1).join('\n')).toBe(`${marker}\n结论其实在这里`)
+    // 无标志 → 回退整段原文（与 0.20.0 行为一致），旧标记原样保留。
+    const noMarker = receiptText({ title: '投标跟进' }, 'sess-9', 0, '', 1, 'completed',
+      '只有一段结论，没有标志。\n[DISPATCH DONE] 也原样保留')
+    expect(noMarker.split('\n').slice(1).join('\n')).toBe('只有一段结论，没有标志。\n[DISPATCH DONE] 也原样保留')
+    // 切片后仍受 12000 上限约束：标志前超长 → 照旧截断并带读回提示，标志与其后不进回执。
+    const prefix = '前缀说明。'.repeat(7000)
+    const long = `${prefix}\n${marker}\n过程明细`
+    expect(long.length).toBeGreaterThan(MAX_RECEIPT_BODY_CHARS)
+    const truncated = receiptText({ title: '投标跟进' }, 'sess-9', 0, '', 1, 'completed', long)
+    expect(truncated).toContain(prefix.slice(0, MAX_RECEIPT_BODY_CHARS))
+    expect(truncated).not.toContain(prefix.slice(0, MAX_RECEIPT_BODY_CHARS + 1))
+    // 截断提示的总长按切片后的正文算（标志前文本，去尾部空白）：35000 字符。
+    expect(truncated).toContain(`...(truncated, ${prefix.length} chars total; call read_session_transcript to read back`)
+    expect(truncated).not.toContain(marker)
+    // 标志前为空但标志后超长 → 回退整段照旧截断（信息不丢，读回可取）。
+    const longAfter = `${marker}\n${'过程。'.repeat(7000)}`
+    const t2 = receiptText({ title: '投标跟进' }, 'sess-9', 0, '', 1, 'completed', longAfter)
+    expect(t2).toContain(longAfter.slice(0, MAX_RECEIPT_BODY_CHARS))
+    expect(t2).toContain(`...(truncated, ${longAfter.length} chars total`)
+  })
+
+  test('异常结局回执不受标志影响：正文里的标志不做切片（分支不变）', () => {
+    const text = receiptText({ title: '投标跟进' }, 'sess-9', 0, '[DISPATCH ENDED: error]', 1, 'error',
+      '[DISPATCH DETAILS]\n半成品输出一行', 'error')
+    expect(text.split('\n')[0]).toContain('[DISPATCH ENDED: error]')
+    // firstContentLine 语义不变：取第一个有内容的行（去掉行首标记符号），这里恰是标志本身。
+    expect(text).toContain('last output (may be partial): [DISPATCH DETAILS]')
+    expect(text).not.toContain('This dispatch ended normally')
+  })
+
   test('异常结局两种 nextSteps（blocked 与非 blocked）：都只说读回原文与单条 2000 字符上限，不承诺取全文/full text', () => {
     const blocked = receiptText({ title: '投标跟进' }, 'sess-9', 0, '[DISPATCH ENDED: blocked]', 1, 'blocked', undefined, 'blocked')
     const aborted = receiptText({ title: '投标跟进' }, 'sess-9', 0, '[DISPATCH ENDED: aborted]', 1, 'aborted', undefined, 'aborted')
@@ -653,6 +698,27 @@ describe('完成回执：0.20.0 无标记自动回交（原门四已删除）', 
     expect(text.split('\n')[0]).not.toContain('[DISPATCH DONE]')
     expect(h.logs.some(line => line.includes('no terminal mark'))).toBe(false)
     expect(h.logs.some(line => line.includes('no-mark'))).toBe(false)
+  })
+
+  test('正文带 [DISPATCH DETAILS] → 回执只带标志之前，标志与其后留在转录里', async () => {
+    const h = harness('details-marker', { lastText: '结论：全绿。\n下一步：跑回归。\n[DISPATCH DETAILS]\n过程明细' })
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 2)
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(1)
+    const text = textOf(h.prompts[0])
+    expect(text.split('\n').slice(1).join('\n')).toBe('结论：全绿。\n下一步：跑回归。')
+    expect(text).not.toContain('过程明细')
+    expect(text.split('\n')[0]).not.toContain('[DISPATCH DETAILS]')
+  })
+
+  test('标志在首行（前缀为空）→ 回执回退整段原文，不扣回执', async () => {
+    const h = harness('marker-first-line', { lastText: '[DISPATCH DETAILS]\n结论其实在这里' })
+    await seed(h.ledgerPath)
+    await endTurn(h.notifier, 2)
+    await fire(h.timers[0])
+    expect(h.prompts).toHaveLength(1)
+    expect(textOf(h.prompts[0]).split('\n').slice(1).join('\n')).toBe('[DISPATCH DETAILS]\n结论其实在这里')
   })
 
   test('正文中间只引用旧标记 → 同样照投，插件不解析标记', async () => {

@@ -1327,7 +1327,7 @@ async function createSessionIn(ctx, args, opts = {}) {
       requestId: randomUUID(),
       sessionId,
       mode: "queue",
-      content: [{ type: "text", text: prompt }]
+      content: [{ type: "text", text: promptWithReceiptFormat(prompt) }]
     }, opts.signal ?? AbortSignal.timeout(opts.timeoutMs ?? PROMPT_TIMEOUT_MS));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -1920,6 +1920,37 @@ function dispatcherSessionOf(exec) {
   return typeof id === "string" && id !== "" ? id : undefined;
 }
 var MAX_RECEIPT_BODY_CHARS = 12000;
+var RECEIPT_DETAILS_MARKER = "[DISPATCH DETAILS]";
+var RECEIPT_FORMAT_NOTE = [
+  "【最终回复格式（插件自动附上，回执按此取材）】",
+  `你的最终回复请按「结论与下一步动作在前 → 单独一行 ${RECEIPT_DETAILS_MARKER} → 过程/细节」组织：第一段给结论、关键数字/证据与派单方接下来要做的动作；然后单独一行写 ${RECEIPT_DETAILS_MARKER}（ASCII，独占一行，行首行尾可有空白；行内出现或写在代码块里不算标志行）；标志之后只放过程、改动明细与测试日志。`,
+  `完成回执只把 ${RECEIPT_DETAILS_MARKER} 之前的文本发给派单方，标志与之后的内容留在会话转录里（read_session_transcript 可读回）。不写标志、或标志之前没有非空内容时，整段最终回复都按原口径进回执（超过 12000 字符截断）。`
+].join(`
+`);
+var RECEIPT_FORMAT_NOTE_SENTINEL = "【最终回复格式";
+function promptWithReceiptFormat(prompt) {
+  if (prompt.includes(RECEIPT_FORMAT_NOTE_SENTINEL))
+    return prompt;
+  return `${prompt}
+
+${RECEIPT_FORMAT_NOTE}`;
+}
+function receiptBodyOf(conclusion) {
+  const text = conclusion ?? "";
+  const lines = text.split(/\r\n|\r|\n/);
+  let inFence = false;
+  for (let index = 0;index < lines.length; index += 1) {
+    const trimmed = (lines[index] ?? "").trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~"))
+      inFence = !inFence;
+    if (inFence || trimmed !== RECEIPT_DETAILS_MARKER)
+      continue;
+    const before = lines.slice(0, index).join(`
+`).trimEnd();
+    return before !== "" ? before : text.trim();
+  }
+  return text.trim();
+}
 var ENDING_UNKNOWN = "unknown";
 function clipEndingKind(kind) {
   const trimmed = kind.trim();
@@ -1956,7 +1987,7 @@ function receiptText(record, sessionId, endTime, mark = "", turn, reason, conclu
     ].filter((line) => line !== "").join(`
 `);
   }
-  const body = (conclusion ?? "").trim();
+  const body = receiptBodyOf(conclusion);
   if (body === "") {
     return `${head}
 This dispatch ended normally, but its last assistant reply could not be read or was empty (session ${sessionId}); use read_session_transcript to check it.`;
@@ -4415,7 +4446,7 @@ var CREATE_DESCRIPTION_BASE = [
   "`permission` is also normally omitted. A non-empty `permission` argument wins; otherwise a non-default `permission` in `launch-options.json` is used. When the argument is omitted and the config keeps the built-in default, the plugin requests `danger-full-access` if the host has `commands.execute`; when the host lacks it, no preset is set and the Session runs at the host default, reported in `permissionNote`. A non-empty `permission` argument (even `danger-full-access`) or a non-default config value fails with `host-missing` when the host lacks `commands.execute`. `read-only`, `workspace-write`, and `auto` have their approval policy pinned to `never` after creation and before the prompt; `auto` still has the host auto-review every tool call and requires the approval service. Other modes leave the approval policy alone. The result and ledger record the requested name; the Session record kept by the host is the authority on what actually took effect.",
   "Receipts for this dispatch go to the dispatching Session by default, or to `return_to` when given. `return_to` accepts an explicit `session-…` id; when the optional DSBot identity row (`dsh-worksession-create/dsbot`) is mounted and readable, it also accepts the Bot's id, name, role, alias, or current Session id. `return_to` also becomes the ledger's `dispatcherSessionId` and the target Session consulted for the effort fallback and the agy-provider check. Both completion receipts and abnormal-ending receipts go to that target.",
   "Use it to open a work line in a project. The Session belongs to the user, not to the calling Session.",
-  "When a turn ends normally, the plugin sends that Session's last assistant reply back to the receipt target once the Session is quiet (120 seconds with no new turn, status idle, its own child dispatches (the Sessions it dispatched and any native `subagent` descendants, nested ones included) stopped, and the transcript not already read); no terminal mark is required in the reply. The receipt body is the last assistant reply verbatim (up to 12000 chars); if the reply could not be read or was empty, a short mechanical note naming the Session id is sent instead. A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) gets an end-of-turn receipt naming that reason immediately, without waiting for quiet. Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. A new turn supersedes any pending receipt from an earlier turn.",
+  "When a turn ends normally, the plugin sends that Session's last assistant reply back to the receipt target once the Session is quiet (120 seconds with no new turn, status idle, its own child dispatches (the Sessions it dispatched and any native `subagent` descendants, nested ones included) stopped, and the transcript not already read); no terminal mark is required in the reply. The receipt body is the part of the last assistant reply before its first standalone `[DISPATCH DETAILS]` line (a line whose trimmed text is exactly that marker; the plugin appends this format requirement to every dispatch prompt, so write the conclusion and the next actions before the marker and put process details after it — content after the marker stays in the transcript, readable with read_session_transcript). Without such a line, or when nothing non-empty precedes it, the whole reply is sent verbatim. Either way the body is capped at 12000 chars; if the reply could not be read or was empty, a short mechanical note naming the Session id is sent instead. A turn the host ends abnormally (aborted, interrupted, error, blocked, max-tokens) gets an end-of-turn receipt naming that reason immediately, without waiting for quiet, and ignores the marker. Either way the receipt is written to disk before it is delivered and retried from there, so a restart or a crash no longer loses it. A new turn supersedes any pending receipt from an earlier turn.",
   "After dispatching, end your turn and wait for the receipt instead of polling read_session_transcript or list_dispatched_sessions in the same turn.",
   "A receipt only means the Session stopped, not that the work passed review; read its reply and evidence, resume the same Session with session_message instead of opening a new one, and prefer file paths over pasting long bodies in prompts and receipts."
 ].join(" ");

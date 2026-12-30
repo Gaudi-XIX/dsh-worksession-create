@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { TEST_TIMEOUT_MS, uniqueTmpRoot } from './helpers/tmp-root'
 
 setDefaultTimeout(TEST_TIMEOUT_MS)
-import { SessionCreateError, appendDispatch, createSessionIn as coreCreateSessionIn, defaultLedgerPath, findOwningWorkspace, messageSessionIn, preflight, readLedger, resolvePlacement, resolveReturnTargetLiteral, resolveServices, trimLedger, workspaceDirectoryOf, type DispatchRecord, type HostCtx, type SessionPage, type WorkspaceEntry } from '../src/core'
+import { SessionCreateError, appendDispatch, createSessionIn as coreCreateSessionIn, defaultLedgerPath, findOwningWorkspace, messageSessionIn, preflight, promptWithReceiptFormat, RECEIPT_FORMAT_NOTE, readLedger, receiptBodyOf, resolvePlacement, resolveReturnTargetLiteral, resolveServices, trimLedger, workspaceDirectoryOf, type DispatchRecord, type HostCtx, type SessionPage, type WorkspaceEntry } from '../src/core'
 import { LAUNCH_OPTIONS_ENV } from '../src/config'
 import { RECEIPT_OUTBOX_DISABLE_ENV, RECEIPT_OUTBOX_ENV, RECEIPT_OUTBOX_FILE, enqueueDeadline, readOutbox } from '../src/outbox'
 
@@ -815,8 +815,11 @@ describe('folder 落位', () => {
       expect(calls.rename[0][1]).toBe('工作线')
       expect(calls.prompt).toHaveLength(1)
       expect(calls.prompt[0]).toMatchObject({ sessionId: 'sess-1', mode: 'queue' })
-      // 0.20.0：投递文本 = 原 prompt 逐字，不追加任何要求段；台账 promptHead 仍取原 prompt。
-      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: '干活' }])
+      // 2026-12-30：投递文本 = 原 prompt + 自动附上的最终回复格式要求段（见 RECEIPT_FORMAT_NOTE）；
+      // 台账 promptHead 仍取原 prompt。
+      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: promptWithReceiptFormat('干活') }])
+      expect((calls.prompt[0].content as { text: string }[])[0].text).toContain('[DISPATCH DETAILS]')
+      expect((calls.prompt[0].content as { text: string }[])[0].text).not.toContain('[DISPATCH DONE]')
       expect(result).toMatchObject({ sessionId: 'sess-1', title: '工作线', renamed: true })
       expect(result.placement).toContain('目录工作区')
     } finally {
@@ -834,17 +837,21 @@ describe('folder 落位', () => {
   })
 })
 
-// 0.20.0：派送不再向 prompt 追加任何终态标记要求（原 R1 要求段与 terminalMarkOf 一并删除）。
-describe('派送不再追加终态标记要求（0.20.0）', () => {
-  test('A1 投递文本逐字等于原 prompt：不追加分隔线或要求段', async () => {
+// 0.20.0：派送不再向 prompt 追加任何终态标记要求（原 R1 要求段与 terminalMarkOf 一并删除）；
+// 2026-12-30：派送投递时自动附最终回复格式要求段（幂等，见 promptWithReceiptFormat / RECEIPT_FORMAT_NOTE）。
+describe('派送不再追加终态标记要求（0.20.0），自动附最终回复格式要求（2026-12-30）', () => {
+  test('A1 投递文本 = 原 prompt + 自动格式要求段：无终态标记要求', async () => {
     const dir = await tempFolder()
     try {
       const { ctx, calls } = fakeCtx({ workspaces: { 'ws-dir': { id: 'ws-dir', title: '目录工作区', path: dir } } })
       const prompt = '把这一单做完\n不要改别的文件'
       await createSessionIn(ctx, { title: 'R1', prompt, folder: dir })
-      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: prompt }])
-      expect(calls.prompt[0].content[0].text).not.toContain('[回执要求]')
-      expect(calls.prompt[0].content[0].text).not.toContain('[DISPATCH DONE]')
+      const sent = (calls.prompt[0].content as { text: string }[])[0].text
+      expect(sent.startsWith(prompt)).toBe(true)
+      expect(sent).toContain('【最终回复格式（插件自动附上，回执按此取材）】')
+      expect(sent).toContain('[DISPATCH DETAILS]')
+      expect(sent).not.toContain('[回执要求]')
+      expect(sent).not.toContain('[DISPATCH DONE]')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -860,11 +867,70 @@ describe('派送不再追加终态标记要求（0.20.0）', () => {
       const records = await readLedger(ledger)
       expect(records[0].promptHead).toBe(prompt)
       expect(records[0].promptHead).not.toContain('[回执要求]')
+      // 自动格式要求段不进台账：promptHead 仍是不含格式段的原文。
+      expect(records[0].promptHead).not.toContain('【最终回复格式')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('A5 自动格式要求段幂等：prompt 已带格式要求就不重复追加', async () => {
+    const dir = await tempFolder()
+    try {
+      const { ctx, calls } = fakeCtx({ workspaces: { 'ws-dir': { id: 'ws-dir', title: '目录工作区', path: dir } } })
+      const prompt = `把这一单做完\n\n${RECEIPT_FORMAT_NOTE}`
+      await createSessionIn(ctx, { title: 'R1', prompt, folder: dir })
+      const sent = (calls.prompt[0].content as { text: string }[])[0].text
+      // 原文以开头形式保留，格式段只出现一次。
+      expect(sent.startsWith(prompt)).toBe(true)
+      expect(sent.split('【最终回复格式').length - 1).toBe(1)
+      expect(sent).toBe(prompt)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
   })
 })
+
+
+describe('receiptBodyOf：完成回执正文按 [DISPATCH DETAILS] 切片（2026-12-30）', () => {
+  test('有标志且标志前有非空内容 → 只取标志之前，标志与其后内容不进回执', () => {
+    const text = receiptBodyOf('结论：全绿，关键数字 3/3。\n下一步：跑回归。\n[DISPATCH DETAILS]\n过程：改了 3 个文件。')
+    expect(text).toBe('结论：全绿，关键数字 3/3。\n下一步：跑回归。')
+  })
+  test('多条标志 → 第一条生效，其后所有内容都不取', () => {
+    const text = receiptBodyOf('结论 A\n[DISPATCH DETAILS]\n明细一\n[DISPATCH DETAILS]\n明细二')
+    expect(text).toBe('结论 A')
+  })
+  test('行内出现标志不算：行内提及不触发切片，独立标志行才触发', () => {
+    const text = receiptBodyOf('结论里提到 [DISPATCH DETAILS] 这个词，但整行不是标志。')
+    expect(text).toBe('结论里提到 [DISPATCH DETAILS] 这个词，但整行不是标志。')
+    const mixed = receiptBodyOf('提到 [DISPATCH DETAILS] 这个词\n[DISPATCH DETAILS]\n过程')
+    expect(mixed).toBe('提到 [DISPATCH DETAILS] 这个词')
+  })
+  test('行首行尾允许空白；CR/LF/CRLF 都认', () => {
+    expect(receiptBodyOf('结论\n  [DISPATCH DETAILS]  \n过程')).toBe('结论')
+    expect(receiptBodyOf('结论\r\n[DISPATCH DETAILS]\r\n过程')).toBe('结论')
+    expect(receiptBodyOf('结论\r[DISPATCH DETAILS]\r过程')).toBe('结论')
+  })
+  test('代码围栏里的标志行不算：围栏闭合后的第一条才生效', () => {
+    const fenced = '结论\n```\n[DISPATCH DETAILS]\n```\n[DISPATCH DETAILS]\n过程'
+    expect(receiptBodyOf(fenced)).toBe('结论\n```\n[DISPATCH DETAILS]\n```')
+  })
+  test('标志在首行/前面只有空白 → 回退整段原文（不扣回执、不丢信息）', () => {
+    const first = '[DISPATCH DETAILS]\n结论其实在这里'
+    expect(receiptBodyOf(first)).toBe(first)
+    const blank = '   \n[DISPATCH DETAILS]\n过程'
+    // 标志前没有非空内容 → 回退整段原文（照旧 trim，首部空白被去掉）。
+    expect(receiptBodyOf(blank)).toBe('[DISPATCH DETAILS]\n过程')
+  })
+  test('无标志 → 回退整段原文；undefined/空串/纯空白 → 空串（仍走机械说明）', () => {
+    const plain = '只有一段结论，没有标志。'
+    expect(receiptBodyOf(plain)).toBe(plain)
+    expect(receiptBodyOf(undefined)).toBe('')
+    expect(receiptBodyOf('')).toBe('')
+    expect(receiptBodyOf('   ')).toBe('')
+  })
+});
 
 describe('workspace 落位', () => {
   test('按 id 命中 → workspaceId 落位', async () => {

@@ -287,16 +287,20 @@ describe('端到端（构建产物）', () => {
     }
   })
 
-  // 0.20.0：构建产物投递时不再追加任何终态标记要求，prompt 原样投出。
-  test('A2 构建产物投递文本逐字 = 原 prompt：不追加分隔线或要求段', async () => {
+  // 2026-12-30：构建产物投递时自动追加最终回复格式要求段（见 RECEIPT_FORMAT_NOTE）；终态标记要求不恢复。
+  test('A2 构建产物投递文本 = 原 prompt + 自动格式要求段：无终态标记要求', async () => {
     const dir = await mkdtemp(join(TMP_ROOT, 'dsc-'))
     try {
       const { spec, calls } = load({ workspaces: [{ id: 'ws-dir', title: '目录工作区', path: dir }] })
       const prompt = '把 XX 做完'
       await spec.execute({ title: 't', prompt, folder: dir })
-      expect(calls.prompt[0].content).toEqual([{ type: 'text', text: prompt }])
-      expect((calls.prompt[0].content as { text: string }[])[0].text).not.toContain('[回执要求]')
-      expect((calls.prompt[0].content as { text: string }[])[0].text).not.toContain('[DISPATCH DONE]')
+      const sent = (calls.prompt[0].content as { text: string }[])[0].text
+      expect(sent.startsWith(prompt)).toBe(true)
+      expect(sent).toContain('【最终回复格式（插件自动附上，回执按此取材）】')
+      expect(sent).toContain('[DISPATCH DETAILS]')
+      // 旧的终态标记要求不恢复。
+      expect(sent).not.toContain('[DISPATCH DONE]')
+      expect(sent).not.toContain('[回执要求]')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
