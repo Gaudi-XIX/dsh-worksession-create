@@ -378,6 +378,7 @@ export function apply(ctx: HostCtx): void {
 
   // 派单对话单轮运行超时提醒（2026-12-27 用户拍板）：只听 turn/start · turn/end，只盯 Bot 自己的当前会话
   // （可选 DSBot 身份行的 isCurrentBotSession），到点用 controller.prompt(mode:'steer') 插一句提醒；
+  // 文案只讲收尾策略：判断/汇报或几步内能收尾的直接做完，做不完写 handoff 交给工作会话。
   // 不 cancel、不自动停、不改权限、不额外调用模型。计时器挂 unref，turn/end 清除，随插件 fiber 卸载清理。
   installTurnReminder(ctx)
 

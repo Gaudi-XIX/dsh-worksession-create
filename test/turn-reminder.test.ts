@@ -1,5 +1,5 @@
 // 派单对话单轮运行超时提醒：假时钟、假宿主、真配置/真身份读取的确定测试。
-// 覆盖：默认 5 分钟、旧配置缺字段、自定义阈值与提示语、0/空关闭、同一轮一次、下一轮重置、
+// 覆盖：默认 5 分钟、旧配置缺字段、自定义阈值与提示语（收尾策略/交棒）、0/空关闭、同一轮一次、下一轮重置、
 // turn/end 清理、仅 Bot 当前会话触发（工作会话/子代理/普通会话/台账目标不触发）、只 steer 提醒、
 // timer.unref、dispose 与 Cordis fiber effect 清理、到点前复核、失败不重试等。
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
@@ -224,14 +224,22 @@ describe('阈值：默认 5 分钟、旧配置缺字段、自定义与关闭', (
 
     const text = textOf(sent)
     expect(text).toContain('本轮已连续运行超过 5 分钟')
-    expect(text).toContain('派单对话只做判断')
-    expect(text).toContain('执行类长活')
-    expect(text).toContain('请停手')
-    expect(text).toContain('交给工作对话')
+    expect(text).toContain('先看当前在做什么')
+    expect(text).toContain('判断、汇报')
+    expect(text).toContain('几步内能安全收尾')
+    expect(text).toContain('不要再开新的排查、测试或长命令')
+    expect(text).toContain('能做完就做完')
+    expect(text).toContain('做不完就如实说没做完')
+    expect(text).toContain('handoff')
+    expect(text).toContain('已完成到哪')
+    expect(text).toContain('证据与文件路径')
+    expect(text).toContain('交完结束本轮')
     expect(text).toContain('create_session')
     expect(text).toContain('session_message')
     expect(text).toContain('不会自动停止或取消本轮')
     expect(text).toContain('不打断正在进行的工具调用')
+    expect(text).not.toContain('派单对话只做判断')
+    expect(text).not.toContain('不要在本轮继续执行')
     expect(h.calls.other).toEqual([])
     expect(h.reminder.pending()).toHaveLength(1)
     expect(h.reminder.pending()[0]).toMatchObject({ sessionId: 'session-bot-a', minutes: 5, fired: true })
@@ -287,6 +295,41 @@ describe('阈值：默认 5 分钟、旧配置缺字段、自定义与关闭', (
     expect(h.calls.prompt).toHaveLength(2)
     expect(textOf(h.calls.prompt[1]!)).toContain('超过 8 分钟')
     expect(textOf(h.calls.prompt[1]!)).not.toContain('超过 5 分钟')
+  })
+})
+
+describe('文案：只讲收尾策略，不是停手命令', () => {
+  test('固定开头与结尾：开头带当次阈值，结尾声明只提醒、不自动停/取消、不打断工具调用', () => {
+    const text = turnTimeoutReminderText(5)
+    expect(text.startsWith('[单轮运行超时提醒] 本轮已连续运行超过 5 分钟。')).toBe(true)
+    expect(text.endsWith('这只是提醒：不会自动停止或取消本轮，也不打断正在进行的工具调用。')).toBe(true)
+    expect(text.length).toBeLessThan(400)
+    expect(turnTimeoutReminderText(2.5)).toContain('超过 2.5 分钟')
+    expect(turnTimeoutReminderText(2.5)).not.toContain('超过 5 分钟')
+  })
+
+  test('收尾顺序：先看现场 → 不再开新排查 → 能做完就做完 → 做不完写 handoff 交工作会话', () => {
+    const text = turnTimeoutReminderText(5)
+    let cursor = -1
+    for (const marker of ['先看当前在做什么', '不要再开新的排查、测试或长命令', '能做完就做完', 'handoff', 'session_message', 'create_session']) {
+      const at = text.indexOf(marker)
+      expect(at).toBeGreaterThan(cursor)
+      cursor = at
+    }
+    expect(text).toContain('已完成到哪')
+    expect(text).toContain('证据与文件路径')
+    expect(text).toContain('卡在哪')
+    expect(text).toContain('下一步动作和约束')
+    expect(text).toContain('交完结束本轮')
+  })
+
+  test('不催草率丢活：要如实说没做完、要交棒；没有自动停止/自动取消的措辞', () => {
+    const text = turnTimeoutReminderText(5)
+    expect(text).not.toContain('不必交接')
+    expect(text).not.toContain('直接结束')
+    expect(text).not.toContain('自动停止本轮')
+    expect(text).not.toContain('自动取消本轮')
+    expect(text).not.toContain('已经完成')
   })
 })
 

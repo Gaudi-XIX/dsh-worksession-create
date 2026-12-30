@@ -499,7 +499,7 @@ function buildFields(
       kind: 'number',
       editable: true,
       value: current.turnTimeoutMinutes,
-      hint: `默认 ${DEFAULT_TURN_TIMEOUT_MINUTES} 分钟。仅对 Bot 自己的当前会话生效（工作会话、子代理、普通用户会话不提醒）：同一轮连续运行超过阈值只提醒一次，下一轮重新计时；只向正在跑的这一轮 steer 插一句提醒，不自动停、不取消、不改权限、不打断工具调用。填 0 或留空＝关闭；改动从下一轮开始生效。`,
+      hint: `默认 ${DEFAULT_TURN_TIMEOUT_MINUTES} 分钟。仅对 Bot 自己的当前会话生效（工作会话、子代理、普通用户会话不提醒）：同一轮连续运行超过阈值只提醒一次，下一轮重新计时；只向正在跑的这一轮 steer 插一句提醒，不自动停、不取消、不改权限、不打断工具调用；提醒文案只讲收尾策略：判断或几步内能收尾的直接做完，做不完写 handoff 交给工作会话。填 0 或留空＝关闭；改动从下一轮开始生效。`,
     },
     {
       name: 'title',

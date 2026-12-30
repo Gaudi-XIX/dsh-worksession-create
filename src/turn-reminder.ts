@@ -8,6 +8,7 @@
 // 每个在跑的合格 Bot 会话只挂一个 unref 计时器；不轮询、不扫描、不额外调用模型。
 //
 // 动作：只调用现有会话通道 sessionController.prompt(mode:'steer') 向正在跑的这一轮插一句固定提醒。
+// 文案只讲收尾策略：判断、汇报或几步内能安全收尾的直接做完给结果；执行类不再开新排查；做不完写简短 handoff 交工作会话。
 // 不调用 cancel / stop / archive / 权限写入，不打断工具调用；提醒文本只用当次配置阈值。
 // 宿主重启会丢失内存中的计时：不为此落盘或轮询，正在跑的那一轮重启后不补提醒。
 import { randomUUID } from 'node:crypto'
@@ -101,10 +102,12 @@ export function cancelScheduledTimer(handle: TimerHandle): void {
   clearTimeout(handle as ReturnType<typeof setTimeout>)
 }
 
-/** 提醒正文：分钟数来自当次配置，不在文案里写死默认阈值。 */
+/** 提醒正文：分钟数来自当次配置，不在文案里写死默认阈值；只给收尾/交棒策略，不是停手命令。 */
 export function turnTimeoutReminderText(minutes: number): string {
   return '[单轮运行超时提醒] 本轮已连续运行超过 ' + minutes + ' 分钟。' +
-    '派单对话只做判断，不跑长活；如果这是执行类长活，请停手，把它交给工作对话（用 create_session 派发，或用 session_message 续投已有工作会话），不要在本轮继续执行。' +
+    '先看当前在做什么：如果只是判断、汇报，或几步内能安全收尾，就直接做完并给出结果。' +
+    '如果是执行、探查、调试、长时间测试这类会越做越大的工作，就不要再开新的排查、测试或长命令；能做完就做完，做不完就如实说没做完、在本轮停下收尾。' +
+    '停下时写一份简短 handoff（已完成到哪、证据与文件路径、卡在哪、下一步动作和约束），交给工作会话继续：已有对应工作会话用 session_message 续投，没有就用 create_session 新建；交完结束本轮。' +
     '这只是提醒：不会自动停止或取消本轮，也不打断正在进行的工具调用。'
 }
 

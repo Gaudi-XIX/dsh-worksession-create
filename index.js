@@ -315,7 +315,8 @@ function renderTemplate(config) {
 // workDir: 工作会话落点目录；非空＝派出去的工作会话统一落到这里（已存在的目录），优先于 workspace/folder；
 //          落位时会映射到包含它的已注册工作区。
 // turnTimeoutMinutes: 派单对话（Bot 自己的当前会话）单轮运行超时提醒阈值，单位分钟，默认 ${DEFAULT_TURN_TIMEOUT_MINUTES}；
-//          同一轮连续运行超过该值只提醒一次，下一轮重新计时；只 steer 插一句提醒，不自动停；
+//          同一轮连续运行超过该值只提醒一次，下一轮重新计时；只 steer 插一句收尾提醒，不自动停；
+//          提醒只讲收尾策略：判断/汇报或几步内能收尾的直接做完，做不完写 handoff 交给工作会话；
 //          填 0 或留空（空串）＝关闭。修改从下一轮 turn/start 起生效。
 //
 // required 是 session.create 的单次参数（能力标签数组，如 ["files","bash","subagent"]），
@@ -3748,7 +3749,7 @@ function buildFields(current, template, candidates, modelState, hostDefaults) {
       kind: "number",
       editable: true,
       value: current.turnTimeoutMinutes,
-      hint: `默认 ${DEFAULT_TURN_TIMEOUT_MINUTES} 分钟。仅对 Bot 自己的当前会话生效（工作会话、子代理、普通用户会话不提醒）：同一轮连续运行超过阈值只提醒一次，下一轮重新计时；只向正在跑的这一轮 steer 插一句提醒，不自动停、不取消、不改权限、不打断工具调用。填 0 或留空＝关闭；改动从下一轮开始生效。`
+      hint: `默认 ${DEFAULT_TURN_TIMEOUT_MINUTES} 分钟。仅对 Bot 自己的当前会话生效（工作会话、子代理、普通用户会话不提醒）：同一轮连续运行超过阈值只提醒一次，下一轮重新计时；只向正在跑的这一轮 steer 插一句提醒，不自动停、不取消、不改权限、不打断工具调用；提醒文案只讲收尾策略：判断或几步内能收尾的直接做完，做不完写 handoff 交给工作会话。填 0 或留空＝关闭；改动从下一轮开始生效。`
     },
     {
       name: "title",
@@ -4079,7 +4080,7 @@ function cancelScheduledTimer(handle) {
   clearTimeout(handle);
 }
 function turnTimeoutReminderText(minutes) {
-  return "[单轮运行超时提醒] 本轮已连续运行超过 " + minutes + " 分钟。" + "派单对话只做判断，不跑长活；如果这是执行类长活，请停手，把它交给工作对话（用 create_session 派发，或用 session_message 续投已有工作会话），不要在本轮继续执行。" + "这只是提醒：不会自动停止或取消本轮，也不打断正在进行的工具调用。";
+  return "[单轮运行超时提醒] 本轮已连续运行超过 " + minutes + " 分钟。" + "先看当前在做什么：如果只是判断、汇报，或几步内能安全收尾，就直接做完并给出结果。" + "如果是执行、探查、调试、长时间测试这类会越做越大的工作，就不要再开新的排查、测试或长命令；能做完就做完，做不完就如实说没做完、在本轮停下收尾。" + "停下时写一份简短 handoff（已完成到哪、证据与文件路径、卡在哪、下一步动作和约束），交给工作会话继续：已有对应工作会话用 session_message 续投，没有就用 create_session 新建；交完结束本轮。" + "这只是提醒：不会自动停止或取消本轮，也不打断正在进行的工具调用。";
 }
 function createTurnReminder(deps = {}) {
   const now = deps.now ?? (() => Date.now());

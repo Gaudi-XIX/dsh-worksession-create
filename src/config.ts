@@ -137,7 +137,8 @@ function renderTemplate(config: LaunchConfig): string {
 // workDir: 工作会话落点目录；非空＝派出去的工作会话统一落到这里（已存在的目录），优先于 workspace/folder；
 //          落位时会映射到包含它的已注册工作区。
 // turnTimeoutMinutes: 派单对话（Bot 自己的当前会话）单轮运行超时提醒阈值，单位分钟，默认 ${DEFAULT_TURN_TIMEOUT_MINUTES}；
-//          同一轮连续运行超过该值只提醒一次，下一轮重新计时；只 steer 插一句提醒，不自动停；
+//          同一轮连续运行超过该值只提醒一次，下一轮重新计时；只 steer 插一句收尾提醒，不自动停；
+//          提醒只讲收尾策略：判断/汇报或几步内能收尾的直接做完，做不完写 handoff 交给工作会话；
 //          填 0 或留空（空串）＝关闭。修改从下一轮 turn/start 起生效。
 //
 // required 是 session.create 的单次参数（能力标签数组，如 ["files","bash","subagent"]），
