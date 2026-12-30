@@ -1,6 +1,6 @@
 {
   "name": "dsh-worksession-create",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "description": "DSH 里的极简个人 Agent 种子：给已经会对话的 AI 四个会话工具——create_session 派发、session_message 续投、read_session_transcript 读回、list_dispatched_sessions 看台账；工作收尾时由回执机制送回结局（异常收尾立即发结局回执；正常收尾不要求任何终态标记，安静满 120 秒并通过 idle、子派单检查（含 subagent 派出的整棵原生子代理树）后自动回交最后一条助手正文，读不到或为空时投一条带会话 id 的仅说明回执；已读免推；尽力送达，可能无法补投）。路由、分工与工作习惯由它在真实使用里自己长出来；不预装组织、人格、记忆、日程或工作流，不是完整 Super-agent 的实现。不绑定 DSBot，DSBot 身份解析只是同包可选行。派发与回执直接调用宿主会话控制器；启动参数以 launch-options.json 为准（首次生成取宿主当时默认）；新回执先落盘再投递、重启后补投，新一轮 turn/start 作废旧待投回执；完成回执正文只取最终回复里第一条独占一行 [DISPATCH DETAILS] 标志之前的内容，无标志时整段照旧，回执不按正文里的状态标记改变动作；派发提示自动附最终回复格式要求（幂等），后台任务只给工作会话；派单对话单轮运行超时只向 Bot 自己的当前会话 steer 一句提醒，不自动停、不盯工作会话。",
   "keywords": [
     "dsh-plugin",
